@@ -102,6 +102,10 @@ public:
 extern DataStorage dataStorage[DATASET_MAX];
 #if RETRO_PLATFORM == RETRO_PSP
 extern uint32 pspStoragePeak[DATASET_MAX];
+#if PSP_MEM_SAVING
+extern int32 pspLowMemory;
+void PSPVolatileSafePoint(); // at the top of each frame: lets the PSP sleep with the low-memory pools
+#endif
 #endif
 
 bool32 InitStorage();

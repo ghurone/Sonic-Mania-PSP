@@ -498,7 +498,12 @@ void ReadGifPictureData(ImageGIF *image, int32 width, int32 height, bool32 inter
 #define PSP_SHEET_SIGNATURE (0x54485350) // "PSHT"
 
 // LZ4 block format; returns the bytes written, or -1 if the data doesn't fit in dst or is malformed
-static int32 PSPLz4Decode(const uint8 *src, int32 srcSize, uint8 *dst, int32 dstSize)
+#if PSP_MEM_SAVING
+// > 0: the next pre-decoded sheet is unpacked only up to this many pixels (its first rows; LoadSpriteSheet's crop)
+static int32 pspSheetDecodeLimit = 0;
+#endif
+
+static int32 PSPLz4Decode(const uint8 *src, int32 srcSize, uint8 *dst, int32 dstSize, bool32 truncate = false)
 {
     const uint8 *ip = src, *iend = src + srcSize;
     uint8 *op = dst, *oend = dst + dstSize;
@@ -513,6 +518,10 @@ static int32 PSPLz4Decode(const uint8 *src, int32 srcSize, uint8 *dst, int32 dst
                 b = *ip++;
                 len += b;
             } while (b == 255);
+        }
+        if (truncate && len <= (uint32)(iend - ip) && len > (uint32)(oend - op)) {
+            memcpy(op, ip, oend - op);
+            return dstSize;
         }
         if (len > (uint32)(iend - ip) || len > (uint32)(oend - op))
             return -1;
@@ -540,6 +549,8 @@ static int32 PSPLz4Decode(const uint8 *src, int32 srcSize, uint8 *dst, int32 dst
             } while (b == 255);
         }
         len += 4;
+        if (truncate && len > (uint32)(oend - op))
+            len = (uint32)(oend - op); // (the match is copied forward byte by byte below: a shorter copy is the same prefix)
         if (len > (uint32)(oend - op))
             return -1;
 
@@ -595,20 +606,27 @@ bool32 ImageGIF::Load(const char *fileName, bool32 loadHeader)
         uint8 *src = NULL;
         AllocateStorage((void **)&src, MAX(packed, 0x300), DATASET_TMP, false);
 
-        int32 size = -1;
+        int32 size = -1, want = width * height;
         if (palette && pixels && src) {
             ReadBytes(&info, src, 0x300);
             for (int32 c = 0; c < 0x100; ++c) palette[c] = (src[c * 3] << 16) | (src[c * 3 + 1] << 8) | (src[c * 3 + 2] << 0);
 
             ReadBytes(&info, src, packed);
-            size = PSPLz4Decode(src, packed, pixels, width * height);
-            if (size != width * height)
-                PrintLog(PRINT_NORMAL, "PSP: bad sheet data (%d of %d pixels)", size, width * height);
+#if PSP_MEM_SAVING
+            bool32 crop = pspSheetDecodeLimit > 0 && pspSheetDecodeLimit < want;
+            if (crop)
+                want = pspSheetDecodeLimit;
+            size = PSPLz4Decode(src, packed, pixels, want, crop);
+#else
+            size = PSPLz4Decode(src, packed, pixels, want);
+#endif
+            if (size != want)
+                PrintLog(PRINT_NORMAL, "PSP: bad sheet data (%d of %d pixels)", size, want);
         }
         RemoveStorageEntry((void **)&src);
         Close();
         pspLoadGifUS += PSPProfNow() - start;
-        return size == width * height;
+        return size == want;
     }
 #endif
 
@@ -1299,6 +1317,11 @@ bool32 RSDK::ImageTGA::Load(const char *fileName, bool32 loadHeader)
 }
 #endif
 
+#if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
+// set by the game (Localization) when the language is written in latin letters: the small font's CJK part isn't kept
+extern "C" int pspFontLatinOnly = 0;
+#endif
+
 uint16 RSDK::LoadSpriteSheet(const char *filename, uint8 scope)
 {
 #if RETRO_PLATFORM == RETRO_PSP
@@ -1350,6 +1373,32 @@ uint16 RSDK::LoadSpriteSheet(const char *filename, uint8 scope)
         }
 
         surface->pixels = NULL;
+#if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
+        // PSP-1000 build: in the languages written in latin letters, the small font's glyphs all sit in the first 61 rows
+        // of SmallFont1 (the rest of it and all of SmallFont2 are CJK). Keep only those rows: 1.4MB less in every stage.
+        int32 keepRows = 0;
+        if (pspFontLatinOnly) {
+            if (!strcmp(filename, "UI/SmallFont1.gif"))
+                keepRows = 64;
+            else if (!strcmp(filename, "UI/SmallFont2.gif"))
+                keepRows = 1; // never drawn: one blank row
+        }
+        if (keepRows && keepRows < surface->height && image.pspSheet) { // (pre-decoded sheets only: they unpack in order)
+            AllocateStorage((void **)&surface->pixels, surface->width * keepRows, DATASET_STG, true);
+            if (surface->pixels) {
+                if (keepRows > 1) {
+                    image.pixels        = surface->pixels;
+                    pspSheetDecodeLimit = surface->width * keepRows;
+                    image.Load(NULL, false);
+                    pspSheetDecodeLimit = 0;
+                }
+                surface->height = keepRows;
+                image.pixels    = NULL;
+                image.Close();
+                return id;
+            }
+        }
+#endif
         AllocateStorage((void **)&surface->pixels, surface->width * surface->height, DATASET_STG, false);
 #if !RETRO_USE_ORIGINAL_CODE
         // Bug details: On a failed allocation, image.pixels will end up being reallocated in image.Load().

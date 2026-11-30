@@ -141,6 +141,9 @@ int32 RSDK::RunRetroEngine(int32 argc, char *argv[])
     RenderDevice::InitFPSCap();
 
     while (RenderDevice::isRunning) {
+#if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
+        PSPVolatileSafePoint();
+#endif
         RenderDevice::ProcessEvents();
 
         if (!RenderDevice::isRunning)
@@ -406,6 +409,10 @@ static void PSPLoadScene()
         }
     }
     PrintLog(PRINT_NORMAL, "PSP heap %s/%s: largest malloc %uKB", currentSceneFolder, currentSceneID, mallocKB);
+#if PSP_MEM_SAVING
+    extern void PSPSfxReport(const char *scene);
+    PSPSfxReport(currentSceneFolder);
+#endif
     // pools in use now and at their peak (KB): stage, music, sound effects, strings, temporary
     PrintLog(PRINT_NORMAL, "PSP mem %s/%s: stg=%u/%u (peak %u) mus=%u/%u sfx=%u/%u (peak %u) str=%u/%u tmp=%u/%u (peak %u) | heap free=%uKB (largest %uKB)",
              currentSceneFolder, currentSceneID, dataStorage[DATASET_STG].usedStorage / 256, dataStorage[DATASET_STG].storageLimit >> 10,

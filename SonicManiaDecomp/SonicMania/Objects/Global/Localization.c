@@ -41,6 +41,15 @@ void Localization_LoadStrings(void)
         Localization->language = LANGUAGE_EN;
 #endif
 
+#if defined(__psp__) && PSP_MEM_SAVING
+    {
+        // PSP-1000 build: the engine keeps only the latin part of the small font for these languages (Sprite.cpp)
+        extern int pspFontLatinOnly;
+        int32 lang       = Localization->language;
+        pspFontLatinOnly = lang != LANGUAGE_JP && lang != LANGUAGE_KO && lang != LANGUAGE_SC && lang != LANGUAGE_TC;
+    }
+#endif
+
     RSDK.InitString(&Localization->text, "", 0);
 
     switch (Localization->language) {

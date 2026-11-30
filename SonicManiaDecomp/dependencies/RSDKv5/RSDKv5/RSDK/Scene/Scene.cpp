@@ -133,9 +133,7 @@ void RSDK::LoadSceneFolder()
     }
 
     // Clear Type groups
-    for (int32 i = 0; i < TYPEGROUP_COUNT; ++i) {
-        typeGroups[i].entryCount = 0;
-    }
+    ClearTypeGroups();
 
 #if RETRO_REV02
     // Unload debug values

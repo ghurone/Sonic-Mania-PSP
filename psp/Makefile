@@ -72,6 +72,8 @@ PSP_TILE_BENCH ?= 0
 PSP_GIF_VERIFY ?= 0
 # 1: time CPU drawing into VRAM vs RAM at startup, for diagnostics only
 PSP_VRAM_BENCH ?= 0
+# PSP_MEM_SAVING=1 (default): one EBOOT for every model, PSP-1000 included (see RetroEngine.hpp); 0: as before
+PSP_MEM_SAVING ?= 1
 # memory pool sizes for measuring builds, e.g. PSP_POOLS="-DPSP_STG_KB=17408 -DPSP_TMP_KB=3072" (see RetroEngine.hpp)
 PSP_POOLS ?=
 # RELEASE=1: the build to hand out (GitHub releases): the Plus DLC off, as the RSDKv5 license requires of any
@@ -86,7 +88,7 @@ endif
 DEFS = -DRETRO_REVISION=2 -DRETRO_USE_MOD_LOADER=0 -DRETRO_STANDALONE=0 -DRETRO_DISABLE_LOG=0 \
        -DGAME_INCLUDE_EDITOR=0 -DMANIA_PREPLUS=0 -DGAME_VERSION=6 -DRSDK_AUTOBUILD=$(AUTOBUILD) \
        -DRETRO_DEV_EXTRA=\"PSP\" -DMINIZ_NO_TIME -DTINYXML2_NO_EXCEPTIONS \
-       -DPSP_HSCROLL_OPT=$(PSP_HSCROLL_OPT) -DPSP_TILE_BENCH=$(PSP_TILE_BENCH) -DPSP_GIF_VERIFY=$(PSP_GIF_VERIFY) -DPSP_VRAM_BENCH=$(PSP_VRAM_BENCH) $(PSP_POOLS)
+       -DPSP_HSCROLL_OPT=$(PSP_HSCROLL_OPT) -DPSP_TILE_BENCH=$(PSP_TILE_BENCH) -DPSP_GIF_VERIFY=$(PSP_GIF_VERIFY) -DPSP_VRAM_BENCH=$(PSP_VRAM_BENCH) -DPSP_MEM_SAVING=$(PSP_MEM_SAVING) $(PSP_POOLS)
 
 INCDIR = $(ENG) $(DEPS) $(DEPS)/tinyxml2 $(DEPS)/iniparser $(GAME) $(GAME)/Objects
 

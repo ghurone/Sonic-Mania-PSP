@@ -579,6 +579,27 @@ extern "C" {
 // Memory pools (KB). Measured peaks over every scene (PSP mem lines, 2026-10-07): stages 16.8MB (MSZ Encore), sound
 // effects ~11.4MB (SSZ2), temporary ~1.3MB with the capped scene entity list (Scene.cpp), strings 49KB, music 8KB (the
 // ATRAC3 tracks stream). The RAM for the bigger stage/sfx pools comes from strings/music and the screens' unused arrays.
+#ifndef PSP_MEM_SAVING
+#define PSP_MEM_SAVING (1)
+#endif
+// PSP_MEM_SAVING: the same EBOOT runs on every model. None of this lowers quality or cuts anything:
+// - sound effects stream from Data.psp into a cache instead of all being kept (Audio.cpp, the PSPSfx* functions);
+// - the type groups are lists through one node pool instead of a full array each (Object.hpp: 1.2MB less);
+// - the temporary replay buffers share the write/read ones, packing/unpacking in place (GameVariables.h: 2MB less);
+// - the small font keeps only the glyphs of the language in use: latin, or all of them for CJK (Sprite.cpp);
+// - the user databases are the two Mania uses (UserStorage.hpp).
+// At boot InitStorage (Storage.cpp) measures the heap: with the extra memory of the PSP-2000 and later the pools below
+// are used (every sound effect fits the cache); with 24MB (PSP-1000, or a slim without the CFW's extra memory) the
+// stage pool gets what is left and the sound effect cache and temporary pool move to the 4MB volatile partition.
+#ifndef PSP_HEAP_SPARE_KB
+#define PSP_HEAP_SPARE_KB (2048) // what the full pools must leave free (the engine's other allocations)
+#endif
+#ifndef PSP_LOW_STG_KB
+#define PSP_LOW_STG_KB (11776)
+#endif
+#ifndef PSP_LOW_SFX_KB
+#define PSP_LOW_SFX_KB (3008)
+#endif
 #ifndef PSP_STG_KB
 #define PSP_STG_KB (17664)
 #endif
