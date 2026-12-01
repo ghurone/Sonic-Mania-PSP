@@ -2055,6 +2055,18 @@ static bool PSPRotoPagesWanted()
 
 void PSPRotoFreeMaps()
 {
+#if PSP_MEM_SAVING
+    if (pspLowMemory && (pspRotoIndexBuffer || pspRotoFlatBuffer || pspEmuTris)) {
+        // per-frame scratch (allocated again when a scene uses them): with 24MB the heap can't keep them between scenes
+        PSPWaitDisplayList(); // (the last frame's list may still read them)
+        free(pspRotoIndexBuffer);
+        free(pspRotoFlatBuffer);
+        free(pspEmuTris);
+        pspRotoIndexBuffer = NULL;
+        pspRotoFlatBuffer  = NULL;
+        pspEmuTris         = NULL;
+    }
+#endif
     pspRotoTexLayer = NULL; // copied again from the layer itself: same pointer and tiles needn't mean same VRAM contents
     if (pspRotoCells) {
         free(pspRotoCells->cells);

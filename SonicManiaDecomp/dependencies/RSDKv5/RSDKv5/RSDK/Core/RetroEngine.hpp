@@ -599,7 +599,7 @@ extern "C" {
 #define PSP_HEAP_SPARE_KB (2048) // what the full pools must leave free (the engine's other allocations)
 #endif
 #ifndef PSP_LOW_STG_KB
-#define PSP_LOW_STG_KB (12032) // (604KB of heap stayed free in every stage with 11776; this leaves ~350KB)
+#define PSP_LOW_STG_KB (12288) // (the heap keeps ~800KB free in stages on a PSP: the rotozoom scratch is freed between scenes)
 #endif
 #ifndef PSP_LOW_SFX_KB
 #define PSP_LOW_SFX_KB (3008)

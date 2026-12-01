@@ -456,9 +456,9 @@ void PSPSfxReleaseForSleep()
 
 // Low-memory mode: a stage whose sprite sheets don't all fit in the stage pool borrows the top of the sound effect
 // cache for the rest of them (Sprite.cpp), until its sheets are unloaded (PSPSfxReturnLent). The cache keeps working in
-// what is left, at least PSP_SFX_CACHE_MIN (several times the longest effect, ~200KB): effects played longer ago are
+// what is left, at least PSP_SFX_CACHE_MIN (and twice the stage's longest effect): effects played longer ago are
 // read again more often, nothing else changes. Game thread only. NULL if that much can't be lent.
-#define PSP_SFX_CACHE_MIN (768 << 10)
+#define PSP_SFX_CACHE_MIN (640 << 10)
 uint8 *PSPSfxLend(uint32 size)
 {
     size = (size + 63) & ~63u;
