@@ -168,7 +168,9 @@ static volatile int32 pspSfxLoaderBusy = 0, pspSfxSleeping = 0; // (PSPSfxReleas
 static uint32 pspSfxMisses = 0, pspSfxEvictions = 0, pspSfxLoadFails = 0, pspSfxMissUS = 0, pspSfxMissMaxUS = 0;
 
 static inline uint8 *PSPSfxCacheBase() { return (uint8 *)dataStorage[DATASET_SFX].memoryTable; }
-static inline uint32 PSPSfxCacheSize() { return dataStorage[DATASET_SFX].storageLimit; }
+static uint32 pspSfxLent = 0; // bytes at the top of the cache lent to sprite sheets (PSPSfxLend)
+static volatile int32 pspSfxPaused = 0;
+static inline uint32 PSPSfxCacheSize() { return dataStorage[DATASET_SFX].storageLimit - pspSfxLent; }
 static inline uint32 PSPSfxBytes(int32 sfx) { return ((pspSfxSrc[sfx].samples + 1) * sizeof(int16) + 63) & ~63u; } // (+1: interpolation reads one past)
 
 static bool PSPSfxPlayingNow(int32 sfx)
@@ -331,6 +333,11 @@ static int PSPSfxLoaderThread(SceSize args, void *argp)
 
         unsigned long long start = PSPProfNow();
         pspSfxLoaderBusy = 1;
+        while (pspSfxPaused) { // the cache is being resized (PSPSfxLend): wait, then load as asked
+            pspSfxLoaderBusy = 0;
+            sceKernelDelayThread(1000);
+            pspSfxLoaderBusy = 1;
+        }
         if (pspSfxSleeping) { // the cache is being given up for sleep mode: nothing goes into it now
             pspSfxLoaderBusy = 0;
             continue;
@@ -447,6 +454,67 @@ void PSPSfxReleaseForSleep()
     UnlockAudioDevice();
 }
 
+// Low-memory mode: a stage whose sprite sheets don't all fit in the stage pool borrows the top of the sound effect
+// cache for the rest of them (Sprite.cpp), until its sheets are unloaded (PSPSfxReturnLent). The cache keeps working in
+// what is left, at least PSP_SFX_CACHE_MIN (several times the longest effect, ~200KB): effects played longer ago are
+// read again more often, nothing else changes. Game thread only. NULL if that much can't be lent.
+#define PSP_SFX_CACHE_MIN (768 << 10)
+uint8 *PSPSfxLend(uint32 size)
+{
+    size = (size + 63) & ~63u;
+    uint32 keep = PSP_SFX_CACHE_MIN; // (and room for the stage's longest effect twice over)
+    for (int32 s = 0; s < SFX_COUNT; ++s) {
+        if (sfxList[s].scope && pspSfxSrc[s].samples * 2 * 2 > keep)
+            keep = pspSfxSrc[s].samples * 2 * 2;
+    }
+    if (!pspLowMemory || !dataStorage[DATASET_SFX].memoryTable || PSPSfxCacheSize() < size + keep)
+        return NULL;
+
+    pspSfxPaused = 1;
+    while (pspSfxLoaderBusy) // a read into the cache still under way
+        sceKernelDelayThread(1000);
+    LockAudioDevice();
+    uint32 limit = PSPSfxCacheSize() - size;
+    bool ok      = true;
+    for (int32 b = 0; b < pspSfxBlockCount; ++b) { // (sorted by start: the ones in the way are at the end)
+        if (pspSfxBlocks[b].start + pspSfxBlocks[b].size > limit && pspSfxBlocks[b].gen == pspSfxSrc[pspSfxBlocks[b].sfx].gen
+            && pspSfxSrc[pspSfxBlocks[b].sfx].state == PSPSFX_RESIDENT && !pspSfxSrc[pspSfxBlocks[b].sfx].offset)
+            ok = false; // samples that can't be read again
+    }
+    if (ok) {
+        for (int32 b = pspSfxBlockCount - 1; b >= 0; --b) {
+            if (pspSfxBlocks[b].start + pspSfxBlocks[b].size <= limit)
+                continue;
+            int32 sfx = pspSfxBlocks[b].sfx;
+            if (pspSfxBlocks[b].gen == pspSfxSrc[sfx].gen) {
+                for (int32 c = 0; c < CHANNEL_COUNT; ++c) { // (sheets load with the stage: rarely anything is playing)
+                    if (channels[c].soundID == sfx && (channels[c].state & 0x3F) == CHANNEL_SFX) {
+                        channels[c].soundID = -1;
+                        channels[c].state   = CHANNEL_IDLE;
+                    }
+                }
+                sfxList[sfx].buffer = NULL;
+                pspSfxSrc[sfx].state = PSPSFX_NONE;
+                ++pspSfxEvictions;
+            }
+            PSPSfxFreeBlock(b);
+        }
+        pspSfxLent += size;
+    }
+    UnlockAudioDevice();
+    pspSfxPaused = 0;
+    return ok ? PSPSfxCacheBase() + limit : NULL;
+}
+
+void PSPSfxReturnLent()
+{
+    LockAudioDevice();
+    pspSfxLent = 0;
+    UnlockAudioDevice();
+}
+
+uint32 PSPSfxLentBytes() { return pspSfxLent; }
+
 void PSPSfxResumeAfterSleep()
 {
     pspSfxResumeSeen = pspResumeCount; // (already dropped above)
@@ -455,16 +523,17 @@ void PSPSfxResumeAfterSleep()
 
 void PSPSfxReport(const char *scene)
 {
-    uint32 used = 0, resident = 0, known = 0;
+    uint32 used = 0, resident = 0, known = 0, largest = 0;
     for (int32 b = 0; b < pspSfxBlockCount; ++b) used += pspSfxBlocks[b].size;
     for (int32 s = 0; s < SFX_COUNT; ++s) {
         if (sfxList[s].scope && s != SFX_COUNT - 1) {
             known += (pspSfxSrc[s].samples * 2) >> 10;
+            largest = MAX(largest, (pspSfxSrc[s].samples * 2) >> 10);
             resident += pspSfxSrc[s].state == PSPSFX_RESIDENT;
         }
     }
-    PrintLog(PRINT_NORMAL, "PSP sfx cache %s: %u/%u KB used, %u resident, %u KB registered | misses %u (avg %ums, max %ums) evictions %u fails %u",
-             scene, used >> 10, PSPSfxCacheSize() >> 10, resident, known, pspSfxMisses, pspSfxMisses ? pspSfxMissUS / pspSfxMisses / 1000 : 0,
+    PrintLog(PRINT_NORMAL, "PSP sfx cache %s: %u/%u KB used, %u resident, %u KB registered (largest %u KB) | misses %u (avg %ums, max %ums) evictions %u fails %u",
+             scene, used >> 10, PSPSfxCacheSize() >> 10, resident, known, largest, pspSfxMisses, pspSfxMisses ? pspSfxMissUS / pspSfxMisses / 1000 : 0,
              pspSfxMissMaxUS / 1000, pspSfxEvictions, pspSfxLoadFails);
 }
 #endif

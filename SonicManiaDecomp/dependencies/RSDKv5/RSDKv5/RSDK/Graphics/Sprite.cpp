@@ -1,4 +1,7 @@
 #include "RSDK/Core/RetroEngine.hpp"
+#if RETRO_PLATFORM == RETRO_PSP
+#include <pspgu.h>
+#endif
 
 using namespace RSDK;
 
@@ -503,7 +506,11 @@ void ReadGifPictureData(ImageGIF *image, int32 width, int32 height, bool32 inter
 static int32 pspSheetDecodeLimit = 0;
 #endif
 
+#if PSP_MEM_SAVING
 static int32 PSPLz4Decode(const uint8 *src, int32 srcSize, uint8 *dst, int32 dstSize, bool32 truncate = false)
+#else
+static int32 PSPLz4Decode(const uint8 *src, int32 srcSize, uint8 *dst, int32 dstSize)
+#endif
 {
     const uint8 *ip = src, *iend = src + srcSize;
     uint8 *op = dst, *oend = dst + dstSize;
@@ -519,10 +526,12 @@ static int32 PSPLz4Decode(const uint8 *src, int32 srcSize, uint8 *dst, int32 dst
                 len += b;
             } while (b == 255);
         }
+#if PSP_MEM_SAVING
         if (truncate && len <= (uint32)(iend - ip) && len > (uint32)(oend - op)) {
             memcpy(op, ip, oend - op);
             return dstSize;
         }
+#endif
         if (len > (uint32)(iend - ip) || len > (uint32)(oend - op))
             return -1;
         memcpy(op, ip, len);
@@ -549,8 +558,10 @@ static int32 PSPLz4Decode(const uint8 *src, int32 srcSize, uint8 *dst, int32 dst
             } while (b == 255);
         }
         len += 4;
+#if PSP_MEM_SAVING
         if (truncate && len > (uint32)(oend - op))
             len = (uint32)(oend - op); // (the match is copied forward byte by byte below: a shorter copy is the same prefix)
+#endif
         if (len > (uint32)(oend - op))
             return -1;
 
@@ -606,7 +617,11 @@ bool32 ImageGIF::Load(const char *fileName, bool32 loadHeader)
         uint8 *src = NULL;
         AllocateStorage((void **)&src, MAX(packed, 0x300), DATASET_TMP, false);
 
+#if PSP_MEM_SAVING
         int32 size = -1, want = width * height;
+#else
+        int32 size = -1;
+#endif
         if (palette && pixels && src) {
             ReadBytes(&info, src, 0x300);
             for (int32 c = 0; c < 0x100; ++c) palette[c] = (src[c * 3] << 16) | (src[c * 3 + 1] << 8) | (src[c * 3 + 2] << 0);
@@ -617,16 +632,22 @@ bool32 ImageGIF::Load(const char *fileName, bool32 loadHeader)
             if (crop)
                 want = pspSheetDecodeLimit;
             size = PSPLz4Decode(src, packed, pixels, want, crop);
-#else
-            size = PSPLz4Decode(src, packed, pixels, want);
-#endif
             if (size != want)
                 PrintLog(PRINT_NORMAL, "PSP: bad sheet data (%d of %d pixels)", size, want);
+#else
+            size = PSPLz4Decode(src, packed, pixels, width * height);
+            if (size != width * height)
+                PrintLog(PRINT_NORMAL, "PSP: bad sheet data (%d of %d pixels)", size, width * height);
+#endif
         }
         RemoveStorageEntry((void **)&src);
         Close();
         pspLoadGifUS += PSPProfNow() - start;
+#if PSP_MEM_SAVING
         return size == want;
+#else
+        return size == width * height;
+#endif
     }
 #endif
 
@@ -1320,6 +1341,117 @@ bool32 RSDK::ImageTGA::Load(const char *fileName, bool32 loadHeader)
 #if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
 // set by the game (Localization) when the language is written in latin letters: the small font's CJK part isn't kept
 extern "C" int pspFontLatinOnly = 0;
+
+// Low-memory mode: stage sheets that don't fit in the stage pool, kept in memory lent by the sound effect cache
+// (PSPSfxLend, Audio.cpp). That memory is overwritten in sleep mode: they are read again after it (PSPReloadLentSheets).
+uint8 *PSPSfxLend(uint32 size);
+void PSPSfxReturnLent();
+struct PSPLentSheet {
+    int16 id;
+    char path[0x60];
+};
+static PSPLentSheet pspLentSheets[16];
+static int32 pspLentSheetCount = 0;
+
+// reads the sheet's pixels again into where they are (same size)
+static void PSPReadSheetPixels(GFXSurface *surface, const char *fullFilePath)
+{
+    ImageGIF image;
+    if (image.Load(fullFilePath, true) && image.width == surface->width && image.height == surface->height) {
+        image.pixels = surface->pixels;
+        image.Load(NULL, false);
+    }
+    image.pixels = NULL;
+    image.Close();
+}
+
+void RSDK::PSPReloadLentSheets()
+{
+    for (int32 i = 0; i < pspLentSheetCount; ++i) {
+        GFXSurface *surface = &gfxSurface[pspLentSheets[i].id];
+        if (surface->pixels)
+            PSPReadSheetPixels(surface, pspLentSheets[i].path);
+    }
+    if (pspLentSheetCount)
+        PrintLog(PRINT_NORMAL, "PSP resume: %d sheets read again", pspLentSheetCount);
+}
+
+// the stage's sheets were unloaded (Scene.cpp, after ClearGfxSurfaces): the cache gets its memory back
+void RSDK::PSPSheetsReturnLent()
+{
+    pspLentSheetCount = 0;
+    PSPSfxReturnLent();
+}
+
+// The language changed to one with CJK letters (Options menu, no scene reload): a small font kept latin-only is read
+// again whole, in the same slot (its animations refer to the slot).
+static bool32 PSPAllocSheetPixels(GFXSurface *surface, uint8 scope, const char *fullFilePath, int32 id);
+extern "C" void PSPFontLanguageChanged()
+{
+    if (pspFontLatinOnly)
+        return;
+    const char *names[] = { "UI/SmallFont1.gif", "UI/SmallFont2.gif" };
+    for (int32 n = 0; n < 2; ++n) {
+        RETRO_HASH_MD5(hash);
+        GEN_HASH_MD5(names[n], hash);
+        for (int32 id = 0; id < SURFACE_COUNT; ++id) {
+            GFXSurface *surface = &gfxSurface[id];
+            if (surface->scope == SCOPE_NONE || !HASH_MATCH_MD5(surface->hash, hash))
+                continue;
+            char fullFilePath[0x100];
+            sprintf_s(fullFilePath, sizeof(fullFilePath), "Data/Sprites/%s", names[n]);
+            ImageGIF image;
+            if (image.Load(fullFilePath, true) && image.height > surface->height) {
+                int32 height = image.height;
+                image.Close();
+                sceGuSync(0, 0); // (the GE may still sample the old rows)
+                RemoveStorageEntry((void **)&surface->pixels);
+                surface->pixels = NULL;
+                surface->height = height;
+                if (PSPAllocSheetPixels(surface, surface->scope, fullFilePath, id))
+                    PSPReadSheetPixels(surface, fullFilePath);
+                PrintLog(PRINT_NORMAL, "PSP font: %s read again whole (%dx%d)", names[n], surface->width, surface->height);
+            }
+            else {
+                image.Close();
+            }
+        }
+    }
+}
+
+// a sheet's pixels: the stage pool; when full, memory lent by the sfx cache (stage sheets, low-memory mode); as a last
+// resort the temporary pool (reused by later loads: the sheet's sprites get overwritten)
+// In low-memory mode a stage sheet also goes to lent memory when it would leave less than PSP_STG_RESERVE free in the
+// stage pool: the rest of the stage's data (animations, layouts, objects...) is loaded after the sheets, often while
+// playing, and has nowhere else to go.
+#define PSP_STG_RESERVE (512 << 10)
+static bool32 PSPAllocSheetPixels(GFXSurface *surface, uint8 scope, const char *fullFilePath, int32 id)
+{
+    uint32 bytes = surface->width * surface->height;
+    AllocateStorage((void **)&surface->pixels, bytes, DATASET_STG, false);
+    DataStorage *stg = &dataStorage[DATASET_STG];
+    if ((!surface->pixels || stg->storageLimit - stg->usedStorage * sizeof(uint32) < PSP_STG_RESERVE) && scope == SCOPE_STAGE && pspLowMemory
+        && pspLentSheetCount < (int32)(sizeof(pspLentSheets) / sizeof(pspLentSheets[0])) && strlen(fullFilePath) < sizeof(pspLentSheets[0].path)) {
+        uint8 *lent = PSPSfxLend(bytes);
+        if (lent) {
+            if (surface->pixels)
+                RemoveStorageEntry((void **)&surface->pixels);
+            surface->pixels = lent;
+            pspLentSheets[pspLentSheetCount].id = id;
+            strcpy(pspLentSheets[pspLentSheetCount].path, fullFilePath);
+            ++pspLentSheetCount;
+            PrintLog(PRINT_NORMAL, "PSP stage storage at %u/%u KB: sheet %s (%dx%d) kept in memory lent by the sfx cache",
+                     stg->usedStorage / 256, stg->storageLimit >> 10, fullFilePath, surface->width, surface->height);
+            return true;
+        }
+    }
+    if (!surface->pixels) {
+        PrintLog(PRINT_NORMAL, "PSP dbg stage storage full: sheet %s (%dx%d) went to temporary storage", fullFilePath, surface->width,
+                 surface->height);
+        AllocateStorage((void **)&surface->pixels, bytes, DATASET_TMP, false);
+    }
+    return surface->pixels != NULL;
+}
 #endif
 
 uint16 RSDK::LoadSpriteSheet(const char *filename, uint8 scope)
@@ -1377,7 +1509,7 @@ uint16 RSDK::LoadSpriteSheet(const char *filename, uint8 scope)
         // PSP-1000 build: in the languages written in latin letters, the small font's glyphs all sit in the first 61 rows
         // of SmallFont1 (the rest of it and all of SmallFont2 are CJK). Keep only those rows: 1.4MB less in every stage.
         int32 keepRows = 0;
-        if (pspFontLatinOnly) {
+        if (pspFontLatinOnly && pspLowMemory) {
             if (!strcmp(filename, "UI/SmallFont1.gif"))
                 keepRows = 64;
             else if (!strcmp(filename, "UI/SmallFont2.gif"))
@@ -1399,7 +1531,11 @@ uint16 RSDK::LoadSpriteSheet(const char *filename, uint8 scope)
             }
         }
 #endif
+#if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
+        PSPAllocSheetPixels(surface, scope, fullFilePath, id);
+#else
         AllocateStorage((void **)&surface->pixels, surface->width * surface->height, DATASET_STG, false);
+#endif
 #if !RETRO_USE_ORIGINAL_CODE
         // Bug details: On a failed allocation, image.pixels will end up being reallocated in image.Load().
         // Pixel data would then be loaded in this temporary buffer, but surface->pixels would never point to the actual data.
