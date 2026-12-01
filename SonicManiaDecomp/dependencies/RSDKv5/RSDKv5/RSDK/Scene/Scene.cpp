@@ -205,6 +205,9 @@ void RSDK::LoadSceneFolder()
 
     // Unload stage surfaces
     ClearGfxSurfaces();
+#if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
+    PSPSheetsReturnLent();
+#endif
 
     // Unload stage sfx & audio channels
     ClearStageSfx();

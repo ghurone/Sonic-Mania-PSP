@@ -120,11 +120,17 @@ bool32 RSDK::InitStorage()
     }
 
 #if RETRO_PLATFORM == RETRO_PSP
+#if PSP_MEM_SAVING
     PrintLog(PRINT_NORMAL, "PSP storage: stg=%dKB mus=%dKB sfx=%dKB str=%dKB tmp=%dKB, free after pools: %u KB (largest block %u KB)",
              (int32)(dataStorage[DATASET_STG].storageLimit >> 10), (int32)(dataStorage[DATASET_MUS].storageLimit >> 10),
              (int32)(dataStorage[DATASET_SFX].storageLimit >> 10), (int32)(dataStorage[DATASET_STR].storageLimit >> 10),
              (int32)(dataStorage[DATASET_TMP].storageLimit >> 10), (uint32)(sceKernelTotalFreeMemSize() / 1024),
              (uint32)(sceKernelMaxFreeMemSize() / 1024));
+#else
+    PrintLog(PRINT_NORMAL, "PSP storage: stg=%dKB mus=%dKB sfx=%dKB str=%dKB tmp=%dKB, free after pools: %u KB (largest block %u KB)", PSP_STG_KB,
+             (int32)(dataStorage[DATASET_MUS].storageLimit >> 10), PSP_SFX_KB, PSP_STR_KB, PSP_TMP_KB, (uint32)(sceKernelTotalFreeMemSize() / 1024),
+             (uint32)(sceKernelMaxFreeMemSize() / 1024));
+#endif
 #endif
 
     return true;
@@ -138,6 +144,8 @@ bool32 RSDK::InitStorage()
 extern volatile int pspSuspendPending, pspResumeCount;
 void PSPSfxReleaseForSleep();
 void PSPSfxResumeAfterSleep();
+namespace RSDK { namespace SKU { bool32 PSPUserFilesPending(); } }
+using RSDK::SKU::PSPUserFilesPending;
 void RSDK::PSPVolatileSafePoint()
 {
     if (!pspSuspendPending)
@@ -146,6 +154,8 @@ void RSDK::PSPVolatileSafePoint()
         pspSuspendPending = 0;
         return;
     }
+    if (PSPUserFilesPending()) // a save or load keeps its buffer in the temporary pool for a few frames: sleep after it
+        return;
     int32 seen = pspResumeCount;
     PSPSfxReleaseForSleep();
     sceKernelVolatileMemUnlock(0);
@@ -163,11 +173,18 @@ void RSDK::PSPVolatileSafePoint()
     PrintLog(PRINT_NORMAL, "PSP resume: volatile memory %p (%d KB) %s", mem, size >> 10,
              ret == 0 && mem == pspVolatileMem ? "taken back" : "NOT THE SAME: the pools there are lost");
 
+    // the temporary pool starts over: whatever still pointed into it is cleared (as after RemoveStorageEntry)
     DataStorage *tmp = &dataStorage[DATASET_TMP];
+    for (uint32 e = 0; e < tmp->entryCount; ++e) {
+        if (tmp->dataEntries[e] && *tmp->dataEntries[e] == tmp->storageEntries[e])
+            *tmp->dataEntries[e] = NULL;
+        tmp->dataEntries[e] = NULL;
+    }
     tmp->usedStorage = 0;
     tmp->entryCount  = 0;
     tmp->clearCount  = 0;
     PSPSfxResumeAfterSleep();
+    PSPReloadLentSheets(); // (their memory, lent by the sfx cache, was overwritten too)
 }
 #endif
 

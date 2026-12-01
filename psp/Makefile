@@ -72,8 +72,8 @@ PSP_TILE_BENCH ?= 0
 PSP_GIF_VERIFY ?= 0
 # 1: time CPU drawing into VRAM vs RAM at startup, for diagnostics only
 PSP_VRAM_BENCH ?= 0
-# PSP_MEM_SAVING=1 (default): one EBOOT for every model, PSP-1000 included (see RetroEngine.hpp); 0: as before
-PSP_MEM_SAVING ?= 1
+# PSP_MEM_SAVING=1: the PSP-1000 build (it also runs on the other models; see RetroEngine.hpp). 0 (default): as before
+PSP_MEM_SAVING ?= 0
 # memory pool sizes for measuring builds, e.g. PSP_POOLS="-DPSP_STG_KB=17408 -DPSP_TMP_KB=3072" (see RetroEngine.hpp)
 PSP_POOLS ?=
 # RELEASE=1: the build to hand out (GitHub releases): the Plus DLC off, as the RSDKv5 license requires of any

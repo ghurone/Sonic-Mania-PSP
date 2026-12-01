@@ -47,6 +47,8 @@ void Localization_LoadStrings(void)
         extern int pspFontLatinOnly;
         int32 lang       = Localization->language;
         pspFontLatinOnly = lang != LANGUAGE_JP && lang != LANGUAGE_KO && lang != LANGUAGE_SC && lang != LANGUAGE_TC;
+        extern void PSPFontLanguageChanged(void); // (Sprite.cpp: reads a latin-only font again whole for CJK)
+        PSPFontLanguageChanged();
     }
 #endif
 

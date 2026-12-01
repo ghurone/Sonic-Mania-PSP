@@ -121,6 +121,10 @@ struct ImageTGA : public Image {
 #endif
 
 uint16 LoadSpriteSheet(const char *filename, uint8 scope);
+#if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
+void PSPReloadLentSheets(); // after sleep mode (Storage.cpp)
+void PSPSheetsReturnLent(); // the stage's sheets were unloaded (Scene.cpp)
+#endif
 bool32 LoadImage(const char *filename, double displayLength, double fadeSpeed, bool32 (*skipCallback)());
 
 #if RETRO_REV0U

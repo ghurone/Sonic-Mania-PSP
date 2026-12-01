@@ -57,11 +57,8 @@ The rest of this page is for doing it on your own computer.
 
 ## Requirements
 
-- A **PSP with CFW**. Any model: the same EBOOT uses the extra memory of a PSP-2000, PSP-3000, PSP Go or PSP Street
-  (E1000), and on a PSP-1000 (32MB) it switches to a low-memory mode (sound effects streamed from Data.psp into a cache,
-  part of the data kept in the volatile memory partition) with no change in quality. The low-memory mode was tested on
-  a PSP-3000 limited to 24MB and in PPSSPP's PSP-1000 mode; it is still experimental on a real PSP-1000. Build with
-  `make PSP_MEM_SAVING=0` to get the previous behaviour.
+- A **PSP with 64MB of RAM and CFW**: PSP-2000, PSP-3000, PSP Go or PSP Street (E1000). Tested on a PSP-3000 and a
+  PSP Go. The PSP-1000 (32MB) needs its own build, see [PSP-1000 build](#psp-1000-build-experimental).
 - The game asks the CFW for the PSP's extra memory by itself. If it does not boot (seen on a PSP Go), turn on the
   CFW's **extra memory** option (in ARK, the extra memory / +16MB setting).
 - The **`Data.rsdk` of Sonic Mania Plus** (version 1.06, the Steam one), found in the game's install folder.
@@ -106,8 +103,26 @@ Create the folder `PSP/GAME/SonicMania/` on the Memory Stick and copy `EBOOT.PBP
 The game also runs on [PPSSPP](https://www.ppsspp.org/) (tested on 1.20.4, Vulkan) with the default settings: the
 **hardware renderer** works, no need to switch to the software renderer. Put the same `SonicMania` folder in
 PPSSPP's `memstick/PSP/GAME/` (or open `EBOOT.PBP` from anywhere) and keep the emulated PSP model at its default,
-PSP-2000/3000 (set the PSP model to PSP-1000 in PPSSPP to try the low-memory mode). This needs v1.0.9 or newer: older EBOOTs only drew the special stages'
+PSP-2000/3000 (the game needs its 64MB). This needs v1.0.9 or newer: older EBOOTs only drew the special stages'
 track and the title screen background with the software renderer.
+
+## PSP-1000 build (experimental)
+
+`make PSP_MEM_SAVING=1` builds an EBOOT that also runs on a PSP-1000 (24MB for the game). On a PSP with the extra
+memory it uses the normal memory pools; with 24MB it switches to a low-memory mode:
+
+- Sound effects stream from `Data.psp` into a cache instead of all being kept in memory. An effect that isn't in the
+  cache starts once it has been read from the Memory Stick (about 10ms; up to ~30ms measured on a PSP-3000 limited to
+  24MB, while music streams too).
+- The cache and the temporary pool live in the 4MB volatile memory partition. In the heaviest stages (Mirage Saloon 1
+  and Titanic Monarch 3 in Encore) the sprite sheets that don't fit in the stage pool borrow the top of the
+  cache. The PSP needs that partition to sleep: the game gives it back at the end of a frame (after any save in
+  progress) and reads the sheets again on resume.
+- The small font keeps only its latin glyphs while the language uses them (all of them as soon as it changes to
+  Japanese, Korean or Chinese).
+
+Status: tested in PPSSPP's PSP-1000 mode (every stage, Encore included) and on a PSP-3000 limited to 24MB. **Not yet
+tested on a real PSP-1000.** The default build (`PSP_MEM_SAVING=0`) is unchanged.
 
 ## Status
 
