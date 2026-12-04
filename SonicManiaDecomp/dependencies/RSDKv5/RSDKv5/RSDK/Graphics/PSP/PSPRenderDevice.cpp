@@ -78,8 +78,19 @@ static int PSPExitCallback(int arg1, int arg2, void *common)
 volatile int pspResumeCount = 0;
 volatile int pspPowerFlags  = 0; // (diagnostics: every power event's flags, or'ed)
 
+#if PSP_MEM_SAVING
+// Set when the PSP is about to sleep: with the low-memory pools the game holds the volatile memory partition, which
+// the PSP needs to sleep (it keeps VRAM there meanwhile) and waits for. The game lets it go at the next frame
+// boundary (PSPVolatileSafePoint, Storage.cpp) and takes it back after the resume.
+volatile int pspSuspendPending = 0;
+#endif
+
 static int PSPPowerCallback(int unknown, int powerInfo, void *common)
 {
+#if PSP_MEM_SAVING
+    if (powerInfo & (PSP_POWER_CB_SUSPENDING | PSP_POWER_CB_STANDBY))
+        pspSuspendPending = 1;
+#endif
     pspPowerFlags |= powerInfo;
     if (powerInfo & PSP_POWER_CB_RESUME_COMPLETE)
         pspResumeCount++;
@@ -2044,6 +2055,18 @@ static bool PSPRotoPagesWanted()
 
 void PSPRotoFreeMaps()
 {
+#if PSP_MEM_SAVING
+    if (pspLowMemory && (pspRotoIndexBuffer || pspRotoFlatBuffer || pspEmuTris)) {
+        // per-frame scratch (allocated again when a scene uses them): with 24MB the heap can't keep them between scenes
+        PSPWaitDisplayList(); // (the last frame's list may still read them)
+        free(pspRotoIndexBuffer);
+        free(pspRotoFlatBuffer);
+        free(pspEmuTris);
+        pspRotoIndexBuffer = NULL;
+        pspRotoFlatBuffer  = NULL;
+        pspEmuTris         = NULL;
+    }
+#endif
     pspRotoTexLayer = NULL; // copied again from the layer itself: same pointer and tiles needn't mean same VRAM contents
     if (pspRotoCells) {
         free(pspRotoCells->cells);
@@ -2062,9 +2085,16 @@ static bool PSPRotoPagesReady(TileLayer *layer)
     if (!pspRotoPageMem) {
         if (pspRotoPagesFailed)
             return false;
-        // only room the stage leaves well alone: 2MB more stays free, and nothing is defragmented for it
+        // only room the stage leaves well alone: 2MB more stays free, and nothing is defragmented for it. With the
+        // low-memory pools (PSP_MEM_SAVING, 24MB) that reserve would cost up to 5 of the 12 pages, and the special
+        // stages allocate nothing past their load (their peak is the loaded scene): 768KB is kept there instead.
         DataStorage *storage = &dataStorage[DATASET_STG];
-        const uint32 used = storage->usedStorage * sizeof(uint32), reserve = 2 << 20, extra = 64 + 64;
+#if PSP_MEM_SAVING
+        const uint32 reserve = pspLowMemory ? (768 << 10) : (2 << 20);
+#else
+        const uint32 reserve = 2 << 20;
+#endif
+        const uint32 used = storage->usedStorage * sizeof(uint32), extra = 64 + 64;
         int32 count = used + reserve + extra < storage->storageLimit ? (storage->storageLimit - used - reserve - extra) / PSP_ROTO_PAGE_BYTES : 0;
         count = MIN(count, MIN(pspRotoPageMax, PSP_ROTO_PAGES));
         if (count >= 2 && storage->entryCount < STORAGE_ENTRY_COUNT)

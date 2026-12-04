@@ -222,3 +222,11 @@ bool32 DummyUserStorage::TryDeleteUserFile(const char *filename, void (*callback
     return true;
 }
 #endif
+
+#if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
+// saves and loads still queued (ProcessFileLoadTime): their buffers are in the temporary pool (see PSPVolatileSafePoint)
+bool32 PSPUserFilesPending()
+{
+    return userStorage && ((DummyUserStorage *)userStorage)->fileList.Count() > 0;
+}
+#endif

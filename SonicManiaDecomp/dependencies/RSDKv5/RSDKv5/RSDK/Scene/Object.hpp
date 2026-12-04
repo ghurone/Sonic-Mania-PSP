@@ -196,10 +196,24 @@ struct ForeachStackInfo {
     int32 id;
 };
 
+#if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
+// PSP-1000 build: the groups are lists through one shared node pool instead of an ENTITY_COUNT array each (1.2MB for
+// 0x104 groups, nearly all of it unused: an entity is in at most 3 groups). Same members, same order.
+#define TYPEGROUP_NODE_COUNT (ENTITY_COUNT * 3)
+#define TYPEGROUP_NODE_NONE  (0xFFFF)
+struct TypeGroupList {
+    int32 entryCount;
+    uint16 head, tail; // nodes (TYPEGROUP_NODE_NONE: empty)
+};
+extern uint16 typeGroupNodeEntity[TYPEGROUP_NODE_COUNT];
+extern uint16 typeGroupNodeNext[TYPEGROUP_NODE_COUNT];
+extern int32 typeGroupNodeCount;
+#else
 struct TypeGroupList {
     uint16 entries[ENTITY_COUNT];
     int32 entryCount;
 };
+#endif
 
 extern ObjectClass objectClassList[OBJECT_COUNT];
 extern int32 objectClassCount;
@@ -242,6 +256,40 @@ extern ForeachStackInfo foreachStackList[FOREACH_STACK_COUNT];
 extern ForeachStackInfo *foreachStackPtr;
 
 extern TypeGroupList typeGroups[TYPEGROUP_COUNT];
+
+// empties every group / appends entity e to group g (in order)
+inline void ClearTypeGroups()
+{
+#if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
+    for (int32 i = 0; i < TYPEGROUP_COUNT; ++i) {
+        typeGroups[i].entryCount = 0;
+        typeGroups[i].head = typeGroups[i].tail = TYPEGROUP_NODE_NONE;
+    }
+    typeGroupNodeCount = 0;
+#else
+    for (int32 i = 0; i < TYPEGROUP_COUNT; ++i) typeGroups[i].entryCount = 0;
+#endif
+}
+
+inline void AddToTypeGroup(uint16 g, uint16 e)
+{
+#if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
+    if (typeGroupNodeCount >= TYPEGROUP_NODE_COUNT)
+        return; // (can't happen: at most 3 groups per entity)
+    uint16 node              = (uint16)typeGroupNodeCount++;
+    typeGroupNodeEntity[node] = e;
+    typeGroupNodeNext[node]   = TYPEGROUP_NODE_NONE;
+    TypeGroupList *list      = &typeGroups[g];
+    if (list->tail == TYPEGROUP_NODE_NONE)
+        list->head = node;
+    else
+        typeGroupNodeNext[list->tail] = node;
+    list->tail = node;
+    ++list->entryCount;
+#else
+    typeGroups[g].entries[typeGroups[g].entryCount++] = e;
+#endif
+}
 
 extern bool32 validDraw;
 

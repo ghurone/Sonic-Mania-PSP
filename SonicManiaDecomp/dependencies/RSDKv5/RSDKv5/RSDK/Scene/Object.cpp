@@ -220,6 +220,11 @@ EditableVarInfo *RSDK::editableVarList;
 int32 RSDK::editableVarCount = 0;
 
 TypeGroupList RSDK::typeGroups[TYPEGROUP_COUNT];
+#if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
+uint16 RSDK::typeGroupNodeEntity[TYPEGROUP_NODE_COUNT];
+uint16 RSDK::typeGroupNodeNext[TYPEGROUP_NODE_COUNT];
+int32 RSDK::typeGroupNodeCount = 0;
+#endif
 
 bool32 RSDK::validDraw = false;
 
@@ -723,7 +728,7 @@ void RSDK::ProcessObjects()
     RunModCallbacks(MODCB_ONUPDATE, INT_TO_VOID(ENGINESTATE_REGULAR));
 #endif
 
-    for (int32 i = 0; i < TYPEGROUP_COUNT; ++i) typeGroups[i].entryCount = 0;
+    ClearTypeGroups();
 
 #if RETRO_PLATFORM == RETRO_PSP
     // Same order and conditions as below, but only entities flagged by the first pass (or copied in-range since)
@@ -734,12 +739,12 @@ void RSDK::ProcessObjects()
 
         sceneInfo.entity = &objectEntityList[e];
         if (sceneInfo.entity->inRange && sceneInfo.entity->interaction) {
-            typeGroups[GROUP_ALL].entries[typeGroups[GROUP_ALL].entryCount++] = e; // All active objects
+            AddToTypeGroup(GROUP_ALL, e); // All active objects
 
-            typeGroups[sceneInfo.entity->classID].entries[typeGroups[sceneInfo.entity->classID].entryCount++] = e; // class-based groups
+            AddToTypeGroup(sceneInfo.entity->classID, e); // class-based groups
 
             if (sceneInfo.entity->group >= TYPE_COUNT)
-                typeGroups[sceneInfo.entity->group].entries[typeGroups[sceneInfo.entity->group].entryCount++] = e; // extra groups
+                AddToTypeGroup(sceneInfo.entity->group, e); // extra groups
         }
     }
 
@@ -767,12 +772,12 @@ void RSDK::ProcessObjects()
         sceneInfo.entity = &objectEntityList[e];
 
         if (sceneInfo.entity->inRange && sceneInfo.entity->interaction) {
-            typeGroups[GROUP_ALL].entries[typeGroups[GROUP_ALL].entryCount++] = e; // All active objects
+            AddToTypeGroup(GROUP_ALL, e); // All active objects
 
-            typeGroups[sceneInfo.entity->classID].entries[typeGroups[sceneInfo.entity->classID].entryCount++] = e; // class-based groups
+            AddToTypeGroup(sceneInfo.entity->classID, e); // class-based groups
 
             if (sceneInfo.entity->group >= TYPE_COUNT)
-                typeGroups[sceneInfo.entity->group].entries[typeGroups[sceneInfo.entity->group].entryCount++] = e; // extra groups
+                AddToTypeGroup(sceneInfo.entity->group, e); // extra groups
         }
 
         sceneInfo.entitySlot++;
@@ -984,7 +989,7 @@ void RSDK::ProcessFrozenObjects()
     RunModCallbacks(MODCB_ONUPDATE, INT_TO_VOID(ENGINESTATE_FROZEN));
 #endif
 
-    for (int32 i = 0; i < TYPEGROUP_COUNT; ++i) typeGroups[i].entryCount = 0;
+    ClearTypeGroups();
 
     sceneInfo.entitySlot = 0;
     for (int32 e = 0; e < ENTITY_COUNT; ++e) {
@@ -997,12 +1002,12 @@ void RSDK::ProcessFrozenObjects()
             }
 
             if (sceneInfo.entity->interaction) {
-                typeGroups[GROUP_ALL].entries[typeGroups[GROUP_ALL].entryCount++] = e; // All active entities
+                AddToTypeGroup(GROUP_ALL, e); // All active entities
 
-                typeGroups[sceneInfo.entity->classID].entries[typeGroups[sceneInfo.entity->classID].entryCount++] = e; // type-based groups
+                AddToTypeGroup(sceneInfo.entity->classID, e); // type-based groups
 
                 if (sceneInfo.entity->group >= TYPE_COUNT)
-                    typeGroups[sceneInfo.entity->group].entries[typeGroups[sceneInfo.entity->group].entryCount++] = e; // extra groups
+                    AddToTypeGroup(sceneInfo.entity->group, e); // extra groups
             }
         }
 
@@ -1549,6 +1554,24 @@ bool32 RSDK::GetActiveEntities(uint16 group, Entity **entity)
     if (!entity)
         return false;
 
+#if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
+    // (id holds the current node of the group's list)
+    if (*entity) {
+        foreachStackPtr->id = foreachStackPtr->id == TYPEGROUP_NODE_NONE ? TYPEGROUP_NODE_NONE : typeGroupNodeNext[foreachStackPtr->id];
+    }
+    else {
+        foreachStackPtr++;
+        foreachStackPtr->id = typeGroups[group].head;
+    }
+
+    for (; foreachStackPtr->id != TYPEGROUP_NODE_NONE; foreachStackPtr->id = typeGroupNodeNext[foreachStackPtr->id]) {
+        Entity *nextEntity = &objectEntityList[typeGroupNodeEntity[foreachStackPtr->id]];
+        if (nextEntity->classID == group) {
+            *entity = nextEntity;
+            return true;
+        }
+    }
+#else
     if (*entity) {
         ++foreachStackPtr->id;
     }
@@ -1564,6 +1587,8 @@ bool32 RSDK::GetActiveEntities(uint16 group, Entity **entity)
             return true;
         }
     }
+
+#endif
 
     foreachStackPtr--;
 

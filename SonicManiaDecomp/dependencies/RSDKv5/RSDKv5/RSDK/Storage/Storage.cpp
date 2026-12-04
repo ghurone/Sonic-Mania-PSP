@@ -27,6 +27,11 @@ enum {
 DataStorage RSDK::dataStorage[DATASET_MAX];
 #if RETRO_PLATFORM == RETRO_PSP
 uint32 RSDK::pspStoragePeak[DATASET_MAX]; // highest usedStorage seen (words), for the load report
+#if PSP_MEM_SAVING
+#include <pspsuspend.h>
+static uint8 *pspVolatileMem = NULL; // the volatile memory partition, when it holds the sfx and temporary pools
+int32 RSDK::pspLowMemory     = 0;    // the game got 24MB: the low-memory pools are in use (InitStorage)
+#endif
 #endif
 
 bool32 RSDK::InitStorage()
@@ -59,10 +64,55 @@ bool32 RSDK::InitStorage()
     dataStorage[DATASET_TMP].storageLimit = 8 * 1024 * 1024;  //  8MB
 #endif
 
+#if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
+    // How much memory this PSP gives the game decides the pool sizes (one EBOOT for every model): the heap is measured
+    // in 64KB steps. With room for the full pools (and some to spare) they are used as they are. Otherwise (24MB: the
+    // PSP-1000, or a later model without the CFW's extra memory) the stage pool shrinks to what is left, and the sound
+    // effect cache and the temporary pool move to the volatile memory partition (4MB on every model; nothing else here
+    // uses it - no system dialogs). The temporary pool takes whatever the sound effects leave there.
+    {
+        static void *probe[1024];
+        uint32 needKB = (dataStorage[DATASET_STG].storageLimit + dataStorage[DATASET_MUS].storageLimit + dataStorage[DATASET_SFX].storageLimit
+                         + dataStorage[DATASET_STR].storageLimit + dataStorage[DATASET_TMP].storageLimit)
+                            / 1024
+                        + PSP_HEAP_SPARE_KB;
+        uint32 n = 0;
+        while (n < 1024 && n * 64 < needKB && (probe[n] = malloc(65536 - 16))) ++n;
+        for (uint32 i = 0; i < n; ++i) free(probe[i]);
+        pspLowMemory = n * 64 < needKB;
+
+        if (pspLowMemory) {
+            dataStorage[DATASET_STG].storageLimit = PSP_LOW_STG_KB * 1024;
+            dataStorage[DATASET_SFX].storageLimit = PSP_LOW_SFX_KB * 1024;
+
+            void *volatileMem = NULL;
+            int volatileSize  = 0;
+            uint32 sfxBytes   = dataStorage[DATASET_SFX].storageLimit;
+            if (sceKernelVolatileMemTryLock(0, &volatileMem, &volatileSize) == 0 && volatileMem
+                && (uint32)volatileSize > sfxBytes + (1u << 20)) {
+                pspVolatileMem                        = (uint8 *)volatileMem;
+                dataStorage[DATASET_TMP].storageLimit = (uint32)volatileSize - sfxBytes;
+            }
+            PrintLog(PRINT_NORMAL, "PSP memory: %u KB of heap (under %u KB): low-memory pools, volatile memory %p (%d KB) %s", n * 64, needKB,
+                     volatileMem, volatileSize >> 10, pspVolatileMem ? "holds the sfx cache and temporary pool" : "unavailable");
+        }
+        else {
+            PrintLog(PRINT_NORMAL, "PSP memory: at least %u KB of heap: full pools", needKB);
+        }
+    }
+#endif
+
     for (int32 s = 0; s < DATASET_MAX; ++s) {
         dataStorage[s].usedStorage = 0;
         dataStorage[s].entryCount  = 0;
         dataStorage[s].clearCount  = 0;
+#if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
+        if (pspVolatileMem && (s == DATASET_SFX || s == DATASET_TMP)) {
+            dataStorage[s].memoryTable =
+                (uint32 *)(s == DATASET_SFX ? pspVolatileMem : pspVolatileMem + dataStorage[DATASET_SFX].storageLimit);
+            continue;
+        }
+#endif
         dataStorage[s].memoryTable = (uint32 *)malloc(dataStorage[s].storageLimit);
 
         if (dataStorage[s].memoryTable == NULL)
@@ -70,17 +120,86 @@ bool32 RSDK::InitStorage()
     }
 
 #if RETRO_PLATFORM == RETRO_PSP
+#if PSP_MEM_SAVING
+    PrintLog(PRINT_NORMAL, "PSP storage: stg=%dKB mus=%dKB sfx=%dKB str=%dKB tmp=%dKB, free after pools: %u KB (largest block %u KB)",
+             (int32)(dataStorage[DATASET_STG].storageLimit >> 10), (int32)(dataStorage[DATASET_MUS].storageLimit >> 10),
+             (int32)(dataStorage[DATASET_SFX].storageLimit >> 10), (int32)(dataStorage[DATASET_STR].storageLimit >> 10),
+             (int32)(dataStorage[DATASET_TMP].storageLimit >> 10), (uint32)(sceKernelTotalFreeMemSize() / 1024),
+             (uint32)(sceKernelMaxFreeMemSize() / 1024));
+#else
     PrintLog(PRINT_NORMAL, "PSP storage: stg=%dKB mus=%dKB sfx=%dKB str=%dKB tmp=%dKB, free after pools: %u KB (largest block %u KB)", PSP_STG_KB,
              (int32)(dataStorage[DATASET_MUS].storageLimit >> 10), PSP_SFX_KB, PSP_STR_KB, PSP_TMP_KB, (uint32)(sceKernelTotalFreeMemSize() / 1024),
              (uint32)(sceKernelMaxFreeMemSize() / 1024));
+#endif
 #endif
 
     return true;
 }
 
+#if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
+// Sleep mode with the low-memory pools (see PSPPowerCallback): at the top of a frame, nothing is being loaded and no
+// sound effect is read from the cache; it is all given up, the partition unlocked so the PSP can sleep, and taken back
+// once it has resumed. What it held is gone: the sound effects are read again when played, the temporary pool (only
+// scratch space between frames) starts empty.
+extern volatile int pspSuspendPending, pspResumeCount;
+void PSPSfxReleaseForSleep();
+void PSPSfxResumeAfterSleep();
+namespace RSDK { namespace SKU { bool32 PSPUserFilesPending(); } }
+using RSDK::SKU::PSPUserFilesPending;
+void RSDK::PSPVolatileSafePoint()
+{
+    if (!pspSuspendPending)
+        return;
+    if (!pspVolatileMem) {
+        pspSuspendPending = 0;
+        return;
+    }
+    if (PSPUserFilesPending()) // a save or load keeps its buffer in the temporary pool for a few frames: sleep after it
+        return;
+    int32 seen = pspResumeCount;
+    PSPSfxReleaseForSleep();
+    sceKernelVolatileMemUnlock(0);
+    PrintLog(PRINT_NORMAL, "PSP sleep: volatile memory given back");
+
+    // (asleep, this thread stops; if the PSP doesn't sleep after all, the memory is taken back after a while)
+    SceInt64 start = sceKernelGetSystemTimeWide();
+    while (pspResumeCount == seen && sceKernelGetSystemTimeWide() - start < 10 * 1000 * 1000)
+        sceKernelDelayThread(10 * 1000);
+    pspSuspendPending = 0;
+
+    void *mem = NULL;
+    int size  = 0;
+    int ret   = sceKernelVolatileMemLock(0, &mem, &size); // (waits until the PSP is done with it)
+    PrintLog(PRINT_NORMAL, "PSP resume: volatile memory %p (%d KB) %s", mem, size >> 10,
+             ret == 0 && mem == pspVolatileMem ? "taken back" : "NOT THE SAME: the pools there are lost");
+
+    // the temporary pool starts over: whatever still pointed into it is cleared (as after RemoveStorageEntry)
+    DataStorage *tmp = &dataStorage[DATASET_TMP];
+    for (uint32 e = 0; e < tmp->entryCount; ++e) {
+        if (tmp->dataEntries[e] && *tmp->dataEntries[e] == tmp->storageEntries[e])
+            *tmp->dataEntries[e] = NULL;
+        tmp->dataEntries[e] = NULL;
+    }
+    tmp->usedStorage = 0;
+    tmp->entryCount  = 0;
+    tmp->clearCount  = 0;
+    PSPSfxResumeAfterSleep();
+    PSPReloadLentSheets(); // (their memory, lent by the sfx cache, was overwritten too)
+}
+#endif
+
 void RSDK::ReleaseStorage()
 {
     for (int32 s = 0; s < DATASET_MAX; ++s) {
+#if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
+        if (pspVolatileMem && (s == DATASET_SFX || s == DATASET_TMP)) {
+            if (s == DATASET_TMP) {
+                sceKernelVolatileMemUnlock(0);
+                pspVolatileMem = NULL;
+            }
+        }
+        else
+#endif
         if (dataStorage[s].memoryTable != NULL)
             free(dataStorage[s].memoryTable);
 

@@ -273,10 +273,19 @@ void ReplayRecorder_Buffer_Move(void)
 
     if (replayPtr->header.isNotEmpty) {
         if (replayPtr->header.frameCount < ReplayRecorder->recordingManager->maxFrameCount - 1) {
+#if defined(PSP_MEM_SAVING) && PSP_MEM_SAVING
+            if ((void *)replayPtr != (void *)globals->replayTempWBuffer) { // (the same buffer: packed in place)
+                memset(globals->replayTempWBuffer, 0, sizeof(globals->replayTempWBuffer));
+                memcpy(globals->replayTempWBuffer, replayPtr, sizeof(globals->replayTempWBuffer));
+                memset(replayPtr, 0, sizeof(globals->replayWriteBuffer));
+            }
+            LogHelpers_Print("Buffer_Move(0x%08x, 0x%08x)", globals->replayTempWBuffer, replayPtr);
+#else
             memset(globals->replayTempWBuffer, 0, sizeof(globals->replayTempWBuffer));
             LogHelpers_Print("Buffer_Move(0x%08x, 0x%08x)", globals->replayTempWBuffer, replayPtr);
             memcpy(globals->replayTempWBuffer, replayPtr, sizeof(globals->replayTempWBuffer));
             memset(replayPtr, 0, sizeof(globals->replayWriteBuffer));
+#endif
             ReplayRecorder_Buffer_PackInPlace(globals->replayTempWBuffer);
             HUD->replaySaveEnabled = true;
         }
@@ -486,6 +495,17 @@ void ReplayRecorder_Buffer_Unpack(int32 *readBuffer, int32 *tempReadBuffer)
     uint8 *compressedFrames = (uint8 *)tempReplayPtr->frames;
     if ((uint32)*tempReadBuffer == REPLAY_SIGNATURE) {
         if (tempReplayPtr->header.isPacked) {
+#if defined(PSP_MEM_SAVING) && PSP_MEM_SAVING
+            if (readBuffer == tempReadBuffer) {
+                // unpacking in place (PSP_MEM_SAVING): the packed frames move to the end of the buffer and are unpacked from
+                // there to the front. Each frame unpacks to more bytes than it was packed in, and all of them fit, so the
+                // write position never reaches packed data that hasn't been read yet.
+                int32 packedBytes = tempReplayPtr->header.bufferSize - (int32)sizeof(ReplayHeader);
+                uint8 *tail       = (uint8 *)readBuffer + sizeof(globals->replayReadBuffer) - packedBytes;
+                memmove(tail, compressedFrames, packedBytes);
+                compressedFrames = tail;
+            }
+#endif
             int32 compressedSize            = tempReplayPtr->header.bufferSize;
             replayPtr->header.signature     = tempReplayPtr->header.signature;
             replayPtr->header.version       = tempReplayPtr->header.version;
@@ -497,7 +517,22 @@ void ReplayRecorder_Buffer_Unpack(int32 *readBuffer, int32 *tempReadBuffer)
             ReplayFrame *uncompressedBuffer = replayPtr->frames;
 
             for (int32 i = 0; i < tempReplayPtr->header.frameCount; ++i) {
+#if defined(PSP_MEM_SAVING) && PSP_MEM_SAVING
+                int32 size = 0;
+                if (readBuffer == tempReadBuffer) {
+                    // (in place: each frame is unpacked whole before it is stored, and unpacking only sets the values
+                    // the frame changed, so it starts from zeroes as the cleared read buffer does otherwise)
+                    ReplayFrame frame;
+                    memset(&frame, 0, sizeof(frame));
+                    size = ReplayDB_Buffer_UnpackEntry(&frame, compressedFrames);
+                    memcpy(uncompressedBuffer, &frame, sizeof(frame));
+                }
+                else {
+                    size = ReplayDB_Buffer_UnpackEntry(uncompressedBuffer, compressedFrames);
+                }
+#else
                 int32 size = ReplayDB_Buffer_UnpackEntry(uncompressedBuffer, compressedFrames);
+#endif
                 compressedFrames += size;
                 uncompressedBuffer++;
             }
@@ -505,7 +540,14 @@ void ReplayRecorder_Buffer_Unpack(int32 *readBuffer, int32 *tempReadBuffer)
 
             replayPtr->header.isPacked   = false;
             replayPtr->header.bufferSize = uncompressedSize;
+#if defined(PSP_MEM_SAVING) && PSP_MEM_SAVING
+            if (readBuffer != tempReadBuffer)
+                memset(tempReadBuffer, 0, sizeof(globals->replayTempRBuffer));
+            else // (the packed data's leftovers past the last unpacked frame)
+                memset(uncompressedBuffer, 0, (uint8 *)readBuffer + sizeof(globals->replayReadBuffer) - (uint8 *)uncompressedBuffer);
+#else
             memset(tempReadBuffer, 0, sizeof(globals->replayTempRBuffer));
+#endif
         }
         else {
             LogHelpers_Print("Buffer_Unpack ERROR: Buffer is not packed");

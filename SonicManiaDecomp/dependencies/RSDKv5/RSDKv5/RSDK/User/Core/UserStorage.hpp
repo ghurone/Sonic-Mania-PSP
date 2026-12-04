@@ -8,7 +8,11 @@ namespace SKU
 
 #if RETRO_REV02
 
+#if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
+#define RETRO_USERDB_MAX (2) // PSP-1000 build: Mania uses two (TimeAttackDB, ReplayDB); each slot is ~275KB
+#else
 #define RETRO_USERDB_MAX     (8)
+#endif
 #define RETRO_USERDB_COL_MAX (8)
 #define RETRO_USERDB_ROW_MAX (0x400)
 

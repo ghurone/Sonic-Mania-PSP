@@ -1,6 +1,14 @@
 #ifndef GAME_VARIABLES_H
 #define GAME_VARIABLES_H
 
+// PSP_MEM_SAVING (PSP-1000 build): the two temporary replay buffers (1MB each) share the write/read ones. They only hold a
+// replay while it is packed for saving or unpacked after loading, which ReplayRecorder.c then does in place. Replays
+// keep their full length.
+#if defined(PSP_MEM_SAVING) && PSP_MEM_SAVING
+#define replayTempWBuffer replayWriteBuffer
+#define replayTempRBuffer replayReadBuffer
+#endif
+
 // =========================
 // GAME ENUMS
 // =========================
@@ -251,8 +259,10 @@ typedef struct {
 #if MANIA_USE_PLUS
     int32 replayWriteBuffer[0x40000];
     int32 replayReadBuffer[0x40000];
+#if !(defined(PSP_MEM_SAVING) && PSP_MEM_SAVING)
     int32 replayTempWBuffer[0x40000];
     int32 replayTempRBuffer[0x40000];
+#endif
     int32 replayTableID;
     int32 replayTableLoaded;
     int32 taTableID;
