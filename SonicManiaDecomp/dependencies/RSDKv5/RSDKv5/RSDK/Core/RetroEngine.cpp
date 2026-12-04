@@ -771,7 +771,7 @@ void RSDK::ParseArguments(int32 argc, char *argv[])
         if (find) {
             int32 b = 0;
             int32 c = 6;
-            while (find[c] && find[c] != ';') currentSceneFolder[b++] = find[c++];
+            while (find[c] && find[c] != ';' && b < (int32)sizeof(currentSceneFolder) - 1) currentSceneFolder[b++] = find[c++];
             currentSceneFolder[b] = 0;
         }
 
@@ -779,7 +779,7 @@ void RSDK::ParseArguments(int32 argc, char *argv[])
         if (find) {
             int32 b = 0;
             int32 c = 6;
-            while (find[c] && find[c] != ';') currentSceneID[b++] = find[c++];
+            while (find[c] && find[c] != ';' && b < (int32)sizeof(currentSceneID) - 1) currentSceneID[b++] = find[c++];
             currentSceneID[b] = 0;
         }
 
@@ -790,7 +790,9 @@ void RSDK::ParseArguments(int32 argc, char *argv[])
 
             int32 b = 0;
             int32 c = 7;
-            while (argv[a][c] && find[c] != ';') buf[b++] = find[c++];
+            // upstream tested argv[a][c] (the start of the argument) instead of find[c], reading past the end of the
+            // string when filter= isn't first; found by Edwintendo (PR #10). The size checks keep long values in bounds
+            while (find[c] && find[c] != ';' && b < (int32)sizeof(buf) - 1) buf[b++] = find[c++];
             buf[b]           = 0;
             sceneInfo.filter = atoi(buf);
         }
