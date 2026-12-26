@@ -8,7 +8,7 @@ loads. The engine looks for Music/<hash>.at3 next to Data.rsdk, where <hash> is 
 Needs ffmpeg on the PATH and atracdenc (https://github.com/dcherednik/atracdenc, Windows build 0.2.3); its raw
 output is used as is - rewriting its RIFF header made the PSP's decoder reject the files.
 
-usage: python tools/convert_music.py <Data.rsdk> <output Music folder> <atracdenc.exe> [jobs]
+usage: python tools/convert_music.py <Data.rsdk> <output Music folder> <atracdenc> [jobs]
 """
 import os
 import shutil
@@ -61,12 +61,13 @@ def main():
     if len(sys.argv) < 4:
         raise SystemExit(__doc__)
     global FFMPEG
-    pack, out_dir, atracdenc = sys.argv[1], sys.argv[2], os.path.abspath(sys.argv[3])
+    pack, out_dir = sys.argv[1], sys.argv[2]
+    atracdenc = shutil.which(os.path.abspath(sys.argv[3])) or shutil.which(sys.argv[3])  # a path, or a command on the PATH
     FFMPEG = shutil.which('ffmpeg')
     if not FFMPEG:
         raise SystemExit('ffmpeg not found on the PATH')
-    if not os.path.exists(atracdenc):
-        raise SystemExit('atracdenc not found: ' + atracdenc)
+    if not atracdenc:
+        raise SystemExit('atracdenc not found: ' + sys.argv[3])
     jobs = int(sys.argv[4]) if len(sys.argv) > 4 else os.cpu_count() or 4
     os.makedirs(out_dir, exist_ok=True)
 

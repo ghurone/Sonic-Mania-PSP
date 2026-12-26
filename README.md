@@ -68,7 +68,8 @@ The rest of this page is for doing it on your own computer.
   ```
 - **ffmpeg** and **ffprobe** on the PATH (for the music and the videos).
 - **[atracdenc](https://github.com/dcherednik/atracdenc) 0.2.3**, the ATRAC3 encoder. On Windows, put `atracdenc.exe`
-  in `tools/atracdenc/` (or point to it with `--atracdenc`).
+  in `tools/atracdenc/`. On Linux and macOS, build or install it so that `atracdenc` is on the PATH (or put the program
+  in `tools/atracdenc/`). Anywhere else, point to it with `--atracdenc`.
 - **[pspdev](https://github.com/pspdev/pspdev)** (toolchain and pspsdk), to build the EBOOT.
 
 ## How to use

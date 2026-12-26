@@ -16,9 +16,10 @@ Everything the game loads comes from this one file, prepared so the PSP does as 
 
 The output contains your game's data: it is for your own use, not for sharing.
 
-usage: python tools/build_psp_data.py <Data.rsdk> <Data.psp> [--atracdenc tools/atracdenc/atracdenc.exe] [--music-cache dir]
+usage: python tools/build_psp_data.py <Data.rsdk> <Data.psp> [--atracdenc path/to/atracdenc] [--music-cache dir]
                                      [--no-portuguese] [--no-achievements]
-needs: pip install numpy pillow lz4; ffmpeg (and ffprobe) on the PATH (music, videos)
+needs: pip install numpy pillow lz4; ffmpeg (and ffprobe) on the PATH (music, videos); atracdenc (music), in tools/atracdenc/,
+       on the PATH or wherever --atracdenc says
 """
 import argparse
 import io
@@ -131,6 +132,14 @@ def convert_image(png):
     return video_blob([out.getvalue()], 1, 1)
 
 
+def find_atracdenc(given=None):
+    """The ATRAC3 encoder to run: the one given (a path, or a command on the PATH), else the one in tools/atracdenc/, else
+    the one on the PATH (how Linux and macOS packages install it). None when there isn't one that can run."""
+    if given:
+        return shutil.which(os.path.abspath(given)) or shutil.which(given)
+    return shutil.which(os.path.join(HERE, 'atracdenc', 'atracdenc')) or shutil.which('atracdenc')
+
+
 def convert_at3(ogg, atracdenc, ffmpeg):
     with tempfile.TemporaryDirectory() as tmp:
         src, wav, at3 = (os.path.join(tmp, n) for n in ('in.ogg', 'in.wav', 'out.at3'))
@@ -147,7 +156,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('rsdk')
     ap.add_argument('out')
-    ap.add_argument('--atracdenc', default=os.path.join(HERE, 'atracdenc', 'atracdenc.exe'))
+    ap.add_argument('--atracdenc', default=None, help='the ATRAC3 encoder (default: the one in tools/atracdenc/, else on the PATH)')
     ap.add_argument('--music-cache', default=None, help='folder of already converted <hash>.at3 files (also filled in)')
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 4)
     ap.add_argument('--no-portuguese', dest='portuguese', action='store_false', default=ADD_PORTUGUESE,
@@ -170,12 +179,17 @@ def main():
     todo = [k for k in music if not os.path.exists(os.path.join(cache, k + '.at3'))]
     if todo:
         ffmpeg = shutil.which('ffmpeg')
-        if not ffmpeg or not os.path.exists(args.atracdenc):
-            raise SystemExit('converting music needs ffmpeg on the PATH and atracdenc (%s)' % args.atracdenc)
+        if not ffmpeg:
+            raise SystemExit('converting music needs ffmpeg on the PATH')
+        atracdenc = find_atracdenc(args.atracdenc)
+        if not atracdenc:
+            raise SystemExit('converting music needs atracdenc: %s' % (
+                '%s is not a program that can run' % args.atracdenc if args.atracdenc else
+                'put it in %s or on the PATH, or point to it with --atracdenc' % os.path.join(HERE, 'atracdenc')))
         print('converting %d music tracks to ATRAC3...' % len(todo))
 
         def one(k):
-            data = convert_at3(pack.raw(k), os.path.abspath(args.atracdenc), ffmpeg)
+            data = convert_at3(pack.raw(k), atracdenc, ffmpeg)
             with open(os.path.join(cache, k + '.at3'), 'wb') as f:
                 f.write(data)
         with ThreadPoolExecutor(args.jobs) as pool:
