@@ -37,7 +37,10 @@ extern int pspLogEnabled; // Debug.cpp: test runs only
 #define PSP_VRAM_VIDEO        (PSP_VRAM_SCREEN(0))
 #define PSP_VIDEO_PITCH       (512)
 
-static unsigned int __attribute__((aligned(16))) pspGuList[65536];
+// A whole number of cache lines (64 bytes), starting at one: libgu writes display lists through the uncached address, so
+// a variable sharing their first line, written through the cached one, would write that line's old contents back over
+// the list's first commands when the cache evicts it. Those are the frame's target: the blit would go to the wrong buffer.
+static unsigned int __attribute__((aligned(64))) pspGuList[65536];
 
 // Float vertices so the 424->480 stretch can be cut into slices with exact (fractional) edges.
 struct PSPSpriteVertex {
@@ -288,7 +291,7 @@ static PSPGe3DItem pspGe3DItems[PSP_GE3D_ITEMS];
 // single screen is: every waited-for kick goes back to the first.
 #define PSP_VRAM_ARENA2 (PSP_VRAM_SCREEN(1) + 0x10000)
 static uint8 *pspGe3DArenas[2];
-static unsigned int __attribute__((aligned(16))) pspGe3DLists[2][8192];
+static unsigned int __attribute__((aligned(64))) pspGe3DLists[2][8192]; // (cache lines of their own, see pspGuList)
 static int32 pspGe3DCur;      // the arena and list being filled
 static bool pspGe3DInFlight;  // a batch kicked mid-frame may still be drawing (from the other arena)
 int pspGeOverlap = 1;         // boot.txt "nooverlap" turns it off
