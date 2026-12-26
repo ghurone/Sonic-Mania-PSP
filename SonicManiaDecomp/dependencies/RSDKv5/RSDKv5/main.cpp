@@ -441,6 +441,10 @@ int main(int argc, char *argv[])
             extern int pspSpriteAnyBank;
             pspSpriteAnyBank = 1;
         }
+        if (strstr(bootArgs, "sheetalign=")) {
+            extern int pspSheetAlign;
+            pspSheetAlign = atoi(strstr(bootArgs, "sheetalign=") + 11) & 12;
+        }
         if (strstr(bootArgs, "pack=")) {
             const char *arg = strstr(bootArgs, "pack=") + 5;
             int32 n         = 0;

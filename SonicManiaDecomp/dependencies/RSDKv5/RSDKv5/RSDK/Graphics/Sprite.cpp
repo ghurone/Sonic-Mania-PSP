@@ -1454,6 +1454,19 @@ static bool32 PSPAllocSheetPixels(GFXSurface *surface, uint8 scope, const char *
 }
 #endif
 
+#if RETRO_PLATFORM == RETRO_PSP
+int pspSheetAlign = -1; // boot.txt sheetalign=N (0, 4, 8 or 12; testing, issue #12): sheets placed N bytes past a multiple of 16
+static void PSPForceSheetAlign()
+{
+    static uint8 *filler; // (left behind in the pool until the next scene)
+    DataStorage *stg = &dataStorage[DATASET_STG];
+    uint32 next      = (uint32)(uintptr_t)&stg->memoryTable[stg->usedStorage + 4]; // 4: a block's header
+    uint32 gap       = ((uint32)pspSheetAlign - next) & 15;
+    if (gap)
+        AllocateStorage((void **)&filler, gap, DATASET_STG, false);
+}
+#endif
+
 uint16 RSDK::LoadSpriteSheet(const char *filename, uint8 scope)
 {
 #if RETRO_PLATFORM == RETRO_PSP
@@ -1505,6 +1518,10 @@ uint16 RSDK::LoadSpriteSheet(const char *filename, uint8 scope)
         }
 
         surface->pixels = NULL;
+#if RETRO_PLATFORM == RETRO_PSP
+        if (pspSheetAlign >= 0)
+            PSPForceSheetAlign();
+#endif
 #if RETRO_PLATFORM == RETRO_PSP && PSP_MEM_SAVING
         // PSP-1000 build: in the languages written in latin letters, the small font's glyphs all sit in the first 61 rows
         // of SmallFont1 (the rest of it and all of SmallFont2 are CJK). Keep only those rows: 1.4MB less in every stage.

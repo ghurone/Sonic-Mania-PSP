@@ -3137,13 +3137,16 @@ static bool32 PSPQueueSpriteQuad(int32 sheetID, const float *qx, const float *qy
         offU  = (float)(sprX - cx);
         offV  = (float)(sprY - cy);
     }
-    else if (width > 512 || surface->height > 512) {
-        // texture base: the sheet itself when it fits a 512x512 texture, else the rows (and 16-texel column) the sprite starts at
-        int32 row = (int32)minV, col = width > 512 ? ((int32)minU & ~15) : 0;
+    else if (width > 512 || surface->height > 512 || maxU + (float)((uintptr_t)base & 15) > 512.0f) {
+        // texture base: the sheet itself when it fits a 512x512 texture (counting the texels in front of it when it isn't
+        // 16-byte aligned, see below), else the rows (and column, if the width is what doesn't fit) the sprite starts at
+        int32 row = (int32)minV, col = maxU + (float)((uintptr_t)base & 15) > 512.0f ? (int32)minU : 0;
         base += row * width + col;
         offU = (float)col, offV = (float)row;
     }
-    uint32 misalign = (uint32)((uintptr_t)base & 15); // the GE wants 16-byte aligned textures
+    // the GE wants 16-byte aligned textures (the engine's storage only aligns the sheets to 4: where one lands depends on
+    // what was loaded before it)
+    uint32 misalign = (uint32)((uintptr_t)base & 15);
     base -= misalign;
     offU -= (float)misalign;
     if (maxU - offU > 512.0f || maxV - offV > 512.0f)
@@ -3195,13 +3198,15 @@ bool32 RSDK::PSPQueueSpriteRect(int32 x, int32 y, int32 width, int32 height, int
     if (width <= 0 || height <= 0)
         return true;
     // a sprite over 512 texels a side (TMZ1's 1024x1024 Monarch halves) can't be one texture: only the part on screen
-    // is, and the screen is smaller than that
-    if (width > 512 || height > 512) {
+    // is, and the screen is smaller than that. Nor can one of 512 whose texels don't start 16-byte aligned (the Blue
+    // Spheres globe turning, issue #12: drawn by the CPU, which PPSSPP's hardware renderers don't show).
+    const int32 misalign = (int32)((uintptr_t)(gfxSurface[sheetID].pixels + sprX) & 15);
+    if (width + misalign > 512 || height > 512) {
         ScreenInfo *screen = currentScreen;
         int32 x1 = MAX(x, 0), y1 = MAX(y, 0), x2 = MIN(x + width, screen->size.x), y2 = MIN(y + height, screen->size.y);
         if (x1 >= x2 || y1 >= y2)
             return true;
-        if (x2 - x1 > 512 || y2 - y1 > 512)
+        if (x2 - x1 > 512 - 15 || y2 - y1 > 512) // (15: the most the part's own first texel can be misaligned)
             return false;
         int32 offX = x1 - x, offY = y1 - y, w = x2 - x1, h = y2 - y1;
         int32 tx = (direction & FLIP_X) ? sprX + width - offX - w : sprX + offX;
