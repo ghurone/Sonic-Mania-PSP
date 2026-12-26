@@ -187,6 +187,10 @@ static void PSPProfReport()
         PrintLog(PRINT_NORMAL, "PSP pacing: %u of %u frames at 30fps (two updates each), cost avg=%uus", pspSkipFrames, pspProfFrames,
                  (uint32)pspFrameCostAvg);
     pspSkipFrames = 0;
+    extern unsigned long long pspGeWaitedUS;
+    static unsigned long long waitedBefore;
+    PrintLog(PRINT_NORMAL, "PSP waits for the GE: %uus/frame", (uint32)((pspGeWaitedUS - waitedBefore) / n));
+    waitedBefore = pspGeWaitedUS;
     if (pspFrameCheck)
         PrintLog(PRINT_NORMAL, "PSP framecheck: frames=%u bad stamps=%u back in time=%u repeats=%u", pspCheckFrames,
                  pspCheckBadStamp, pspCheckBack, pspCheckRepeat);
@@ -202,7 +206,7 @@ static unsigned long long pspFrameTicks = 1000000 / 60; // mirrors RenderDevice:
 // framebuffers directly, so it has to be finished before they are overwritten. It usually already is,
 // since the GE ran while the CPU updated objects.
 void PSPApplyAtlasUpdates();
-unsigned long long pspGeWaitedUS; // the CPU's waits for the GE so far (see PSPRotoPagesWanted)
+unsigned long long pspGeWaitedUS; // the CPU's waits for the GE so far
 void PSPWaitDisplayList()
 {
     if (!pspGuReading)
@@ -890,6 +894,9 @@ static bool PSPGeBusy()
 void PSPKick3DIfIdle()
 {
     if (!pspGeKickKB || !pspGe3DItemCount || pspGe3DArenaUsed < (uint32)pspGeKickKB * 1024)
+        return;
+    static uint32 calls; // (asking the GE is a system call: not after every one of a special stage's 250 objects)
+    if (++calls & 7)
         return;
     if (PSPGeBusy()) {
         pspGeBusySkips++;
@@ -1971,25 +1978,46 @@ static PSPRotoCellMap *pspRotoCells;
 // stages leave ~6MB of it unused), taken only while there is room without moving anything else.
 int pspRotoPagesOn  = 1; // boot.txt "nopages" turns it off, "pageson" on
 int pspRotoPageMin  = 6; // boot.txt pagemin=N: only rows averaging at least N pixels per tile (farther ones minify: slow for the GE from RAM)
-int pspRotoPageMax  = 12; // boot.txt pages=N: textures at most
+int pspRotoPageMax  = 24; // boot.txt pages=N: textures at most
 int pspRotoPagesNoDraw = 0;
 int pspRotoPagesDebug = 0;
 int pspRotoPagesRowA = 0, pspRotoPagesRowB = 9999; // (debugging, boot.txt pagesrows=A,B: page lines only for rows [A, B))
 unsigned int pspRotoPageRows, pspRotoPageLines, pspRotoPageCopies; // (diagnostics)
 #define PSP_ROTO_PAGE_TILES  (32)
 #define PSP_ROTO_PAGE_SHIFT  (25) // a page is 32 tiles of 16 pixels, in 16.16
-#define PSP_ROTO_PAGES       (12)
-#define PSP_ROTO_PAGE_PIECES (12) // most pages one row may cross
+#define PSP_ROTO_PAGES       (24)
+#define PSP_ROTO_PAGE_PIECES (16) // most pages one row may cross
 #define PSP_ROTO_PAGE_EMPTY  (0x1000) // slot key: a tile that shows nothing (all zero)
 #define PSP_ROTO_PAGE_NONE   (0xFF)   // piece of row without a texture: walked like before
 #define PSP_ROTO_PAGE_BYTES  (512 * 512)
+// Far rows (more than a texel or two a pixel, pspRotoMipStep) sample the layer at 1/2 to 1/16 of its size: a page of level n spans
+// 32 << n tiles, so towards the horizon too a row is a few lines instead of a segment per tile, and the GE's texture
+// reads stay close together. Each reduced texel is one of those it stands for (not an average: they are palette
+// indices), a different one from texel to texel, so that thin lines keep their weight, as when the engine skips texels.
+// Reduced pages are filled in blocks of 32x32 texels as rows reach them, from tables of the tiles already reduced.
+int pspRotoMips = 1; // boot.txt "nomips" turns them off
+// Level 1 from this many texels a pixel on (16.16, see PSPRotoLevel). 1.25 in the UFO stages, whose floor fills
+// the screen; 2 elsewhere (the pinball table's rails and letters looked rough with less). boot.txt mipstep=N: percent.
+int pspRotoMipStep = 0;
+static uint32 pspRotoMipFirst = 0x20000;
+unsigned int pspRotoMipRows, pspRotoMipTiles; // (diagnostics)
+unsigned long long pspRotoMipUS;
+unsigned int pspLayoutSerial = 1; // changes with every tile set in a layer (Scene.cpp)
+#define PSP_ROTO_MIPS     (4)
+#define PSP_ROTO_MIP_KEYS (TILE_COUNT * 4) // with their flips
+#define PSP_ROTO_MIP_BYTES (PSP_ROTO_MIP_KEYS * (64 + 16 + 4 + 1))
+static uint8 *pspRotoMipTable[PSP_ROTO_MIPS + 1]; // per level, each tile's (16 >> level)^2 texels
+static uint32 pspRotoMipSerial, pspRotoMipLayouts; // the tiles the tables were made from, and the layers' contents (0: none)
 struct PSPRotoPage {
     uint8 *tex;    // 512x512 8-bit, swizzled
-    uint32 id;     // the page it holds: (layer << 24) | (y << 16) | x (0xFFFFFFFF: none)
+    uint32 id;     // the page it holds: (layer << 24) | (y << 16) | (level << 12) | x (0xFFFFFFFF: none)
+    uint32 level;
     uint32 usedAt; // the last layer call it served
     int32 usedFrame; // the frame of that call: its lines may still be drawn from it until the frame is shown
     uint32 minX, minY, maxX, maxY; // that call: the bounds of its samples (16.16 within the page)
-    uint16 slots[PSP_ROTO_PAGE_TILES * PSP_ROTO_PAGE_TILES]; // the tileset entry each slot holds (0xFEFE: nothing yet)
+    int32 minRow, maxRow;          // ... and of the screen rows it serves
+    uint16 blocks[16];             // (level > 0) the blocks filled, a bit each
+    uint16 slots[PSP_ROTO_PAGE_TILES * PSP_ROTO_PAGE_TILES]; // (level 0) the tileset entry each slot holds (0xFEFE: nothing yet)
 };
 struct PSPRotoPiece {
     uint16 k0, k1; // the row's samples [k0, k1)
@@ -1999,62 +2027,9 @@ static PSPRotoPage pspRotoPages[PSP_ROTO_PAGES];
 static uint32 *pspRotoPageMem;   // the storage block (released, the engine's way, by setting it to NULL)
 static uint32 *pspRotoPageMemAt; // where it was when the textures were laid out (a defragment moves it)
 static int32 pspRotoPageCount;   // textures in it
+unsigned int pspRotoPagesUsed; // (diagnostics: pages the layers drew from)
 static bool pspRotoPagesFailed;  // no room (until the next scene)
 static uint32 pspRotoPageSerial, pspRotoPageCall;
-
-// Pages trade CPU work for GE work, and the GE samples them slowly from RAM: worth it only while the CPU is what holds
-// the frame back (UFO6 gains ~3ms; UFO7, held back by the GE, loses ~1ms). Which it is shows in the frame time itself:
-// while frames run late, every 4s, for 2s, they alternate with and without pages, 4 at a time (so both see the same
-// part of the stage), timed from one call of the layer (once a frame) to the next; the faster way is kept after.
-int pspRotoPageAB = 1; // boot.txt "pagesalways": no comparisons, pages whenever possible
-static bool PSPRotoPagesWanted()
-{
-    enum { COMPARE = 120, KEEP = 240 };
-    static uint32 phase;
-    static unsigned long long last, time[2], kept;
-    static uint32 timed[2];
-    static bool chosen = true, previous = true;
-    static int32 decidedFrame = -1;
-    if (!pspRotoPageAB)
-        return true;
-    if (decidedFrame == pspFrameIndex)
-        return previous; // (the frame's other layers go the same way)
-    decidedFrame = pspFrameIndex;
-    const unsigned long long now = sceKernelGetSystemTimeWide();
-    const uint32 frame = (uint32)MIN(now - last, 100000ULL);
-    last = now;
-    // the frame just timed was drawn the way chosen at the previous call (the first frame of a block still carries the
-    // previous block's queue: left out)
-    if (phase < COMPARE) {
-        if (phase > 0 && ((phase - 1) & 3))
-            time[previous] += frame, timed[previous]++;
-    }
-    else {
-        kept += frame;
-    }
-    bool use = chosen;
-    if (phase < COMPARE) {
-        use = !((phase >> 2) & 1);
-    }
-    else if (phase == COMPARE) {
-        const uint32 with = timed[1] ? (uint32)(time[1] / timed[1]) : 0, without = timed[0] ? (uint32)(time[0] / timed[0]) : 0;
-        chosen = with + 200 < without;
-        PrintLog(PRINT_NORMAL, "PSP rotozoom pages: %s (frames %u us with, %u us without)", chosen ? "on" : "off", with, without);
-        time[0] = time[1] = 0;
-        timed[0] = timed[1] = 0;
-        kept    = 0;
-        use     = chosen;
-    }
-    if (++phase == COMPARE + KEEP) {
-        // frames on time (60 a second): no need to compare again yet
-        phase = kept / (KEEP - 1) < 17000 ? COMPARE + 1 : 0;
-        kept  = 0;
-    }
-    previous = use;
-    if (pspDumpStart >= 0 && pspDumpCount > 0 && pspFrameIndex >= pspDumpStart) // (boot.txt dumpframes: which way each frame was drawn)
-        PrintLog(PRINT_NORMAL, "PSP dump frame %d: pages %s", pspFrameIndex, use ? "on" : "off");
-    return use;
-}
 
 void PSPRotoFreeMaps()
 {
@@ -2083,6 +2058,75 @@ void PSPRotoFreeMaps()
     pspRotoPagesFailed = false;
 }
 
+// The size of the layer a row stepping this far a pixel samples: about one texel a pixel at every level.
+static inline uint8 PSPRotoLevel(uint32 step)
+{
+    const uint32 first = pspRotoMipFirst, second = first / 3 * 5;
+    return step < first ? 0 : step < second ? 1 : step < 2 * second ? 2 : step < 4 * second ? 3 : 4;
+}
+
+// The tables of reduced tiles, made again only once the tiles have been still for a while (animated ones, the special
+// stages' water, change every frame: no reduced pages then).
+static bool PSPRotoMipsReady()
+{
+    static uint32 seen, seenLayouts;
+    static int32 seenFrame;
+    if (!pspRotoMips || !pspRotoPageMem)
+        return false;
+    if (seen != pspTileSerial || seenLayouts != pspLayoutSerial) {
+        seen        = pspTileSerial;
+        seenLayouts = pspLayoutSerial;
+        seenFrame   = pspFrameIndex + (pspRotoMipSerial ? 60 : 0);
+    }
+    if (pspRotoMipSerial == pspTileSerial && pspRotoMipLayouts == pspLayoutSerial)
+        return true;
+    if (pspFrameIndex < seenFrame)
+        return false;
+    for (int32 level = 1; level <= PSP_ROTO_MIPS; ++level) {
+        const uint32 size = 16 >> level, cell = 1 << level;
+        uint8 pick[64]; // the texel each reduced one takes
+        for (uint32 y = 0; y < size; ++y) {
+            for (uint32 x = 0; x < size; ++x) {
+                const uint32 h     = (x * 5 + y * 3 + (x ^ y) * 7 + level) * 0x9E3779B1u;
+                pick[y * size + x] = (uint8)((((y << level) + ((h >> 28) & (cell - 1))) << 4) + (x << level) + ((h >> 23) & (cell - 1)));
+            }
+        }
+        uint8 *out = pspRotoMipTable[level];
+        for (uint32 key = 0; key < PSP_ROTO_MIP_KEYS; ++key, out += size * size) {
+            if (pspTileRowEmpty[key] == 0xFFFF) {
+                memset(out, 0, size * size);
+                continue;
+            }
+            const uint8 *pixels = &tilesetPixels[key << 8];
+            if (level <= 2) {
+                for (uint32 i = 0; i < size * size; ++i) out[i] = pixels[pick[i]];
+                continue;
+            }
+            // (a few texels for the whole tile: the index each part of it has the most of)
+            for (uint32 i = 0; i < size * size; ++i) {
+                const uint8 *part = &pixels[((i / size) << (level + 4)) + ((i % size) << level)];
+                uint8 best = 0, seen[256];
+                memset(seen, 0, sizeof(seen));
+                for (uint32 y = 0; y < cell; ++y) {
+                    for (uint32 x = 0; x < cell; ++x) {
+                        const uint8 index = part[(y << 4) + x];
+                        if (seen[index] < 255 && ++seen[index] > seen[best])
+                            best = index;
+                    }
+                }
+                out[i] = best;
+            }
+        }
+    }
+    for (int32 i = 0; i < pspRotoPageCount; ++i) {
+        if (pspRotoPages[i].level)
+            pspRotoPages[i].id = 0xFFFFFFFF;
+    }
+    pspRotoMipSerial  = pspTileSerial;
+    pspRotoMipLayouts = pspLayoutSerial;
+    return true;
+}
+
 static bool PSPRotoPagesReady(TileLayer *layer)
 {
     if (!pspRotoPageMem) {
@@ -2097,17 +2141,18 @@ static bool PSPRotoPagesReady(TileLayer *layer)
 #else
         const uint32 reserve = 2 << 20;
 #endif
-        const uint32 used = storage->usedStorage * sizeof(uint32), extra = 64 + 64;
+        const uint32 used = storage->usedStorage * sizeof(uint32), extra = 64 + 64 + PSP_ROTO_MIP_BYTES;
         int32 count = used + reserve + extra < storage->storageLimit ? (storage->storageLimit - used - reserve - extra) / PSP_ROTO_PAGE_BYTES : 0;
         count = MIN(count, MIN(pspRotoPageMax, PSP_ROTO_PAGES));
         if (count >= 2 && storage->entryCount < STORAGE_ENTRY_COUNT)
-            AllocateStorage((void **)&pspRotoPageMem, count * PSP_ROTO_PAGE_BYTES + 64, DATASET_STG, false);
+            AllocateStorage((void **)&pspRotoPageMem, count * PSP_ROTO_PAGE_BYTES + 64 + PSP_ROTO_MIP_BYTES, DATASET_STG, false);
         if (!pspRotoPageMem) {
             pspRotoPagesFailed = true;
             PrintLog(PRINT_NORMAL, "PSP rotozoom pages: no room (stage storage %u/%u KB)", used >> 10, storage->storageLimit >> 10);
             return false;
         }
         pspRotoPageCount = count;
+        pspRotoMipFirst  = pspRotoMipStep ? pspRotoMipStep : strncmp(currentSceneFolder, "UFO", 3) == 0 ? 0x14000 : 0x20000;
         pspRotoPageMemAt = NULL;
         PrintLog(PRINT_NORMAL, "PSP dbg rotozoom pages: %d (%d KB of stage storage, %p-%p; pool %p-%p)", count, count * PSP_ROTO_PAGE_BYTES >> 10,
                  pspRotoPageMem, (uint8 *)pspRotoPageMem + count * PSP_ROTO_PAGE_BYTES + 64, storage->memoryTable,
@@ -2116,12 +2161,18 @@ static bool PSPRotoPagesReady(TileLayer *layer)
     if (pspRotoPageMemAt != pspRotoPageMem) { // new, or moved: lay the textures out again
         uint8 *base = (uint8 *)(((uintptr_t)pspRotoPageMem + 63) & ~(uintptr_t)63);
         for (int32 i = 0; i < pspRotoPageCount; ++i) {
-            pspRotoPages[i].tex    = base + i * PSP_ROTO_PAGE_BYTES;
+            pspRotoPages[i].tex       = base + i * PSP_ROTO_PAGE_BYTES;
             pspRotoPages[i].id        = 0xFFFFFFFF;
             pspRotoPages[i].usedAt    = 0;
             pspRotoPages[i].usedFrame = -1;
+            pspRotoPages[i].level     = 0;
         }
-        pspRotoPageMemAt = pspRotoPageMem;
+        pspRotoMipTable[1] = base + pspRotoPageCount * PSP_ROTO_PAGE_BYTES;
+        pspRotoMipTable[2] = pspRotoMipTable[1] + PSP_ROTO_MIP_KEYS * 64;
+        pspRotoMipTable[3] = pspRotoMipTable[2] + PSP_ROTO_MIP_KEYS * 16;
+        pspRotoMipTable[4] = pspRotoMipTable[3] + PSP_ROTO_MIP_KEYS * 4;
+        pspRotoMipSerial   = 0;
+        pspRotoPageMemAt   = pspRotoPageMem;
     }
     if (pspRotoPageSerial != pspTileSerial) {
         for (int32 i = 0; i < pspRotoPageCount; ++i) pspRotoPages[i].id = 0xFFFFFFFF;
@@ -2148,14 +2199,20 @@ static int32 PSPRotoPageFor(uint32 id)
         return -1;
     PSPRotoPage *page = &pspRotoPages[victim];
     if (page->id != id) {
-        page->id = id;
-        memset(page->slots, 0xFE, sizeof(page->slots));
+        page->id    = id;
+        page->level = (id >> 12) & 15;
+        if (page->level)
+            memset(page->blocks, 0, sizeof(page->blocks));
+        else
+            memset(page->slots, 0xFE, sizeof(page->slots));
     }
     page->usedFrame = pspFrameIndex;
     if (page->usedAt != pspRotoPageCall) {
         page->usedAt = pspRotoPageCall;
         page->minX = page->minY = 0xFFFFFFFF;
         page->maxX = page->maxY = 0;
+        page->minRow = SCREEN_YSIZE, page->maxRow = -1;
+        pspRotoPagesUsed++;
     }
     return victim;
 }
@@ -2163,11 +2220,14 @@ static int32 PSPRotoPageFor(uint32 id)
 // Cuts a row into the pages its samples cross (the engine's samples: position + k * deform, k < lineSize), pieces
 // left without a texture (all taken by nearer rows) marked PSP_ROTO_PAGE_NONE. false when it crosses too many pages,
 // or none of its pieces got a texture; full: all of them did.
-static bool PSPRotoRowPages(TileLayer *layer, const ScanlineInfo *line, uint32 lineSize, PSPRotoPiece *pieces, uint8 *count, bool *full)
+static bool PSPRotoRowPages(TileLayer *layer, const ScanlineInfo *line, int32 row, uint32 level, uint32 lineSize, PSPRotoPiece *pieces,
+                            uint8 *count, bool *full)
 {
-    const uint32 mask   = (1U << PSP_ROTO_PAGE_SHIFT) - 1;
-    const uint32 pagesX = ((1U << layer->widthShift) >> 5) - 1, pagesY = ((1U << layer->heightShift) >> 5) - 1;
-    const uint32 layerKey = (uint32)(layer - tileLayers) << 24;
+    const uint32 shift  = PSP_ROTO_PAGE_SHIFT + level;
+    const uint32 mask   = (1U << shift) - 1;
+    // (a layer smaller than a page repeats inside it)
+    const uint32 pagesX = MAX((1U << layer->widthShift) >> (5 + level), 1U) - 1, pagesY = MAX((1U << layer->heightShift) >> (5 + level), 1U) - 1;
+    const uint32 layerKey = ((uint32)(layer - tileLayers) << 24) | (level << 12);
     uint32 x = (uint32)line->position.x, y = (uint32)line->position.y;
     const int32 dx = line->deform.x, dy = line->deform.y;
     const uint32 ax = dx < 0 ? (uint32)-dx : (uint32)dx, ay = dy < 0 ? (uint32)-dy : (uint32)dy;
@@ -2185,13 +2245,14 @@ static bool PSPRotoRowPages(TileLayer *layer, const ScanlineInfo *line, uint32 l
             const uint32 dist = dy > 0 ? (mask + 1) - (y & mask) : (y & mask) + 1;
             run = MIN(run, (dist + ay - 1) / ay);
         }
-        const int32 slot = PSPRotoPageFor(layerKey | (((y >> PSP_ROTO_PAGE_SHIFT) & pagesY) << 16) | ((x >> PSP_ROTO_PAGE_SHIFT) & pagesX));
+        const int32 slot = PSPRotoPageFor(layerKey | (((y >> shift) & pagesY) << 16) | ((x >> shift) & pagesX));
         if (slot >= 0) {
             PSPRotoPage *page = &pspRotoPages[slot];
             const uint32 sx = x & mask, sy = y & mask;
             const uint32 ex = (x + (run - 1) * (uint32)dx) & mask, ey = (y + (run - 1) * (uint32)dy) & mask;
             page->minX = MIN(page->minX, MIN(sx, ex)), page->maxX = MAX(page->maxX, MAX(sx, ex));
             page->minY = MIN(page->minY, MIN(sy, ey)), page->maxY = MAX(page->maxY, MAX(sy, ey));
+            page->minRow = MIN(page->minRow, row), page->maxRow = MAX(page->maxRow, row);
             ++textured;
         }
         pieces[n].k0   = (uint16)k;
@@ -2205,6 +2266,57 @@ static bool PSPRotoRowPages(TileLayer *layer, const ScanlineInfo *line, uint32 l
     *count = (uint8)n;
     *full  = textured == n;
     return textured != 0;
+}
+
+// Fills the blocks of a reduced page under this call's samples that aren't yet.
+static void PSPRotoPageBlocks(TileLayer *layer, PSPRotoPage *page)
+{
+    const uint32 level = page->level, size = 16 >> level, tiles = 2 << level; // a tile's texels, and a block's tiles, on a side
+    const uint32 margin = 0x10000 << level, mask = (1U << (PSP_ROTO_PAGE_SHIFT + level)) - 1, shift = 21 + level;
+    const uint32 bx0 = (page->minX > margin ? page->minX - margin : 0) >> shift, bx9 = MIN(page->maxX + margin, mask) >> shift;
+    const uint32 by0 = (page->minY > margin ? page->minY - margin : 0) >> shift, by9 = MIN(page->maxY + margin, mask) >> shift;
+    const uint32 baseX = (page->id & 0xFFF) * (32 << level), baseY = ((page->id >> 16) & 0xFF) * (32 << level);
+    const uint32 maskX = (1U << layer->widthShift) - 1, maskY = (1U << layer->heightShift) - 1;
+    const uint8 *table = pspRotoMipTable[level];
+    const uint32 all   = ((2U << bx9) - 1) & ~((1U << bx0) - 1);
+    for (uint32 by = by0; by <= by9; ++by) {
+        uint32 missing = all & ~page->blocks[by];
+        if (!missing)
+            continue;
+        page->blocks[by] |= missing;
+        for (uint32 bx = bx0; bx <= bx9; ++bx) {
+            if (!((missing >> bx) & 1))
+                continue;
+            pspRotoMipTiles += tiles * tiles;
+            for (uint32 ty = 0; ty < tiles; ++ty) {
+                const uint16 *row = &layer->layout[((baseY + by * tiles + ty) & maskY) << layer->widthShift];
+                const uint32 y    = by * 32 + ty * size;
+                // swizzled: blocks of 16x8 texels, 128 bytes, 32 across
+                uint8 *line = &page->tex[(((y >> 3) * 32) + bx * 2) * 128 + (y & 7) * 16];
+                for (uint32 tx = 0; tx < tiles; ++tx) {
+                    const uint32 key = row[(baseX + bx * tiles + tx) & maskX] & 0xFFF; // (empty entries: tile 0xFFF, blank)
+                    const uint32 x   = tx * size;
+                    uint8 *dst       = &line[(x >> 4) * 128 + (x & 15)];
+                    if (level == 1) {
+                        const uint32 *src = (const uint32 *)&table[key * 64];
+                        for (uint32 i = 0; i < 8; ++i, dst += 16, src += 2) ((uint32 *)dst)[0] = src[0], ((uint32 *)dst)[1] = src[1];
+                    }
+                    else if (level == 2) {
+                        const uint32 *src = (const uint32 *)&table[key * 16];
+                        for (uint32 i = 0; i < 4; ++i, dst += 16) *(uint32 *)dst = src[i];
+                    }
+                    else if (level == 4) {
+                        *dst = table[key];
+                    }
+                    else {
+                        const uint16 *src     = (const uint16 *)&table[key * 4];
+                        *(uint16 *)dst        = src[0];
+                        *(uint16 *)(dst + 16) = src[1];
+                    }
+                }
+            }
+        }
+    }
 }
 
 // Copies into a page the tiles under this call's samples (with a margin for the GE's interpolation) that it lacks.
@@ -2429,30 +2541,55 @@ bool32 RSDK::PSPQueueLayerRotozoom(TileLayer *layer)
     static PSPRotoPiece pagePieces[SCREEN_YSIZE][PSP_ROTO_PAGE_PIECES];
     bool paged = false;
     if (pspRotoPagesOn && overlap && !pspRotoCheck && layer->widthShift >= 5 && layer->heightShift >= 5 && lineSize <= 512
-        && PSPRotoPagesWanted() && PSPRotoPagesReady(layer)) {
+        && PSPRotoPagesReady(layer)) {
         ++pspRotoPageCall;
-        for (int32 cy = bottom - 1; cy >= top; --cy) {
-            // (a row sampled by the CPU stays so unless all of it goes through pages)
-            bool full    = false;
-            pageRuns[cy] = 0;
+        static uint8 level[SCREEN_YSIZE];
+        const bool reduced = PSPRotoMipsReady();
+        for (int32 cy = top; cy < bottom; ++cy) {
             const ScanlineInfo *line = &scanlines[cy];
-            const uint64 ax = (uint64)(line->deform.x < 0 ? -(int64)line->deform.x : line->deform.x) * lineSize;
-            const uint64 ay = (uint64)(line->deform.y < 0 ? -(int64)line->deform.y : line->deform.y) * lineSize;
-            if ((uint32)lineSize < (uint32)pspRotoPageMin * ((uint32)((ax + ay) >> 20) + 1))
-                continue;
-            if (!onGE[cy] || halfRes[cy] || !PSPRotoRowPages(layer, &scanlines[cy], lineSize, pagePieces[cy], &pageRuns[cy], &full)
-                || (viaIndex[cy] && !full)) {
-                pageRuns[cy] = 0;
-                continue;
+            const uint32 ax = line->deform.x < 0 ? -(uint32)line->deform.x : (uint32)line->deform.x;
+            const uint32 ay = line->deform.y < 0 ? -(uint32)line->deform.y : (uint32)line->deform.y;
+            const uint32 step = MAX(ax, ay);
+            level[cy]    = 0;
+            pageRuns[cy] = 0;
+            if (reduced)
+                level[cy] = PSPRotoLevel(step);
+        }
+        // the farthest rows first (the most tiles a row), then those at full size, the nearest first
+        for (int32 pass = reduced ? PSP_ROTO_MIPS : 0; pass >= 0; --pass) {
+            for (int32 cy = bottom - 1; cy >= top; --cy) {
+                // (a row sampled by the CPU stays so unless all of it goes through pages)
+                if (level[cy] != pass || !onGE[cy] || halfRes[cy])
+                    continue;
+                bool full = false;
+                const ScanlineInfo *line = &scanlines[cy];
+                if (!pass) {
+                    const uint64 ax = (uint64)(line->deform.x < 0 ? -(int64)line->deform.x : line->deform.x) * lineSize;
+                    const uint64 ay = (uint64)(line->deform.y < 0 ? -(int64)line->deform.y : line->deform.y) * lineSize;
+                    if ((uint32)lineSize < (uint32)pspRotoPageMin * ((uint32)((ax + ay) >> 20) + 1))
+                        continue;
+                }
+                if (!PSPRotoRowPages(layer, line, cy, pass, lineSize, pagePieces[cy], &pageRuns[cy], &full) || (viaIndex[cy] && !full)) {
+                    pageRuns[cy] = 0;
+                    continue;
+                }
+                viaIndex[cy] = false;
+                paged        = true;
+                pspRotoMipRows += pass != 0;
             }
-            viaIndex[cy] = false;
-            paged        = true;
         }
         if (paged) {
+            unsigned long long fillStart = PSPProfNow();
             for (int32 i = 0; i < pspRotoPageCount; ++i) {
-                if (pspRotoPages[i].usedAt == pspRotoPageCall && pspRotoPages[i].minX <= pspRotoPages[i].maxX)
-                    PSPRotoPageTiles(layer, &pspRotoPages[i]);
+                PSPRotoPage *page = &pspRotoPages[i];
+                if (page->usedAt != pspRotoPageCall || page->minX > page->maxX)
+                    continue;
+                if (page->level)
+                    PSPRotoPageBlocks(layer, page);
+                else
+                    PSPRotoPageTiles(layer, page);
             }
+            pspRotoMipUS += PSPProfNow() - fillStart;
         }
         if (PSP_DUMPING) {
             int32 rows = 0, pieces = 0;
@@ -2518,15 +2655,15 @@ bool32 RSDK::PSPQueueLayerRotozoom(TileLayer *layer)
         // page by page (an item per page and palette bank), a line per piece of row: its ends half a step outside the
         // engine's first and last samples (the GE samples at pixel centres), clamped to the page (a sample straying
         // past its edge takes the edge texel instead of the far side's)
-        const uint32 mask = (1U << PSP_ROTO_PAGE_SHIFT) - 1;
-        const float texel = 1.0f / 65536.0f;
         float dbgMinU = 1e9f, dbgMaxU = -1e9f, dbgMinV = 1e9f, dbgMaxV = -1e9f, dbgSpan = 0, dbgDu = 0, dbgDv = 0;
         int32 dbgSpanRow = -1, dbgSpanLen = 0;
         for (int32 i = 0; i < pspRotoPageCount; ++i) {
             PSPRotoPage *page = &pspRotoPages[i];
             if (page->usedAt != pspRotoPageCall)
                 continue;
-            for (int32 cy = top; cy < bottom; ++cy) {
+            const uint32 mask = (1U << (PSP_ROTO_PAGE_SHIFT + page->level)) - 1;
+            const float texel = 1.0f / (float)(65536 << page->level);
+            for (int32 cy = MAX(page->minRow, top); cy <= page->maxRow; ++cy) {
                 for (uint32 n = 0; n < pageRuns[cy]; ++n) {
                     const PSPRotoPiece *piece = &pagePieces[cy][n];
                     if (piece->page != i || cy < pspRotoPagesRowA || cy >= pspRotoPagesRowB)

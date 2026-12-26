@@ -629,6 +629,103 @@ static const uint16 *PSPIdentityIndices(int32 count)
     return indices;
 }
 
+// The special stages' shadows, a group at a time: one small flat model at many places on the ground. Moved to camera
+// space here (what MatrixScaleXYZ, MatrixTranslateXYZ and MatrixMultiply by the camera's matrix make of it), so the GE
+// draws the whole group as one model, instead of a scene, a matrix and a list of state for each (UFO6: 73 a frame,
+// 2.5ms). x, z: places, scale: sizes, as UFO_Shadow gives them. Returns false if nothing was drawn (the caller then
+// draws each as a scene); those the GE can't take, near the camera, are left in x, z, scale with their count.
+#define PSP_SHADOWS (160)
+bool32 RSDK::PSPDrawShadowGroup(uint16 modelID, uint16 sceneID, const Matrix *camera, int32 *x, int32 *z, int32 *scale, int32 *count)
+{
+    static uint16 *indices;
+    static uint16 indexedModel = 0xFFFF;
+    static Matrix identity;
+    if (!pspGeModels || modelID >= MODEL_COUNT || sceneID >= SCENE3D_COUNT || *count > PSP_SHADOWS)
+        return false;
+    Model *mdl   = &modelList[modelID];
+    Scene3D *scn = &scene3DList[sceneID];
+    if (!mdl->pspGeReady || mdl->vertCount > 16 || mdl->indexCount > 48)
+        return false;
+    if (!indices)
+        indices = (uint16 *)malloc(PSP_SHADOWS * 48 * sizeof(uint16));
+    if (!indices)
+        return false;
+    const int32 verts = mdl->vertCount;
+    if (indexedModel != modelID || indices[0] != mdl->indices[0]) {
+        indexedModel = modelID;
+        MatrixScaleXYZ(&identity, 0x100, 0x100, 0x100);
+        for (int32 s = 0, n = 0; s < PSP_SHADOWS; ++s) {
+            for (int32 i = 0; i < mdl->indexCount; ++i) indices[n++] = (uint16)(mdl->indices[i] + s * verts);
+        }
+    }
+
+    Entity *entity = sceneInfo.entity;
+    int32 alpha    = entity->alpha;
+    int32 ink      = PSPGe3DInk(entity->inkEffect, &alpha);
+    if (ink != INK_BLEND)
+        return false;
+
+    PSPGe3DModelVertex *first = PSPBegin3DModel(*count * verts, ink, 0);
+    if (!first)
+        return false;
+    PSPGe3DModelVertex *out = PSPGe3DUncached(first);
+    const float s256 = 1.0f / 256.0f;
+    const float centerX = (float)currentScreen->center.x, centerY = (float)currentScreen->center.y;
+    const float projX = (float)(1 << scn->projectionX), projY = (float)(1 << scn->projectionY);
+    float cam[3][4];
+    for (int32 r = 0; r < 3; ++r) {
+        for (int32 c = 0; c < 3; ++c) cam[r][c] = (float)camera->values[r][c] * s256;
+        cam[r][3] = (float)camera->values[r][3];
+    }
+    float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f, minZ = 1e30f, maxZ = -1e30f;
+    int32 drawn = 0, left = 0;
+    for (int32 s = 0; s < *count; ++s) {
+        const float px = (float)(x[s] >> 8), pz = (float)(z[s] >> 8), size = (float)scale[s] * s256;
+        float at[3];
+        for (int32 r = 0; r < 3; ++r) at[r] = cam[r][0] * px + cam[r][2] * pz + cam[r][3];
+        float vx[16], vy[16], vz[16], x1 = 1e30f, y1 = 1e30f, x2 = -1e30f, y2 = -1e30f, z1 = 1e30f, z2 = -1e30f;
+        for (int32 v = 0; v < verts; ++v) {
+            const float mx = (float)mdl->vertices[v].x * size, my = (float)mdl->vertices[v].y, mz = (float)mdl->vertices[v].z * size;
+            vx[v] = at[0] + cam[0][0] * mx + cam[0][1] * my + cam[0][2] * mz;
+            vy[v] = at[1] + cam[1][0] * mx + cam[1][1] * my + cam[1][2] * mz;
+            vz[v] = at[2] + cam[2][0] * mx + cam[2][1] * my + cam[2][2] * mz;
+            z1 = MIN(z1, vz[v]), z2 = MAX(z2, vz[v]);
+        }
+        bool32 usable = z1 >= 1024.0f; // (the limits of PSPDrawModelRecord)
+        for (int32 v = 0; v < verts && usable; ++v) {
+            const float inv = 1.0f / vz[v];
+            const float dx = vx[v] * projX * inv, dy = vy[v] * projY * inv;
+            if (dx < -768.0f || dx > 768.0f || dy < -768.0f || dy > 768.0f)
+                usable = false;
+            x1 = MIN(x1, dx), x2 = MAX(x2, dx), y1 = MIN(y1, -dy), y2 = MAX(y2, -dy);
+        }
+        if (!usable) {
+            x[left] = x[s], z[left] = z[s], scale[left++] = scale[s];
+            continue;
+        }
+        if (centerX + x2 < currentScreen->clipBound_X1 || centerX + x1 >= currentScreen->clipBound_X2 || centerY + y2 < currentScreen->clipBound_Y1
+            || centerY + y1 >= currentScreen->clipBound_Y2)
+            continue;
+        minX = MIN(minX, x1), maxX = MAX(maxX, x2), minY = MIN(minY, y1), maxY = MAX(maxY, y2), minZ = MIN(minZ, z1), maxZ = MAX(maxZ, z2);
+        for (int32 v = 0; v < verts; ++v, ++out) out->color = 0xFF000000, out->x = vx[v], out->y = vy[v], out->z = vz[v];
+        ++drawn;
+    }
+    *count = left;
+    if (drawn) {
+        PSPEnd3DModel(indices, drawn * mdl->indexCount, &identity, scn->projectionX, scn->projectionY,
+                      MAX(currentScreen->clipBound_X1, (int32)(centerX + minX) - 2), MAX(currentScreen->clipBound_Y1, (int32)(centerY + minY) - 2),
+                      MIN(currentScreen->clipBound_X2, (int32)(centerX + maxX) + 3), MIN(currentScreen->clipBound_Y2, (int32)(centerY + maxY) + 3), 0,
+                      MAX(minZ * 0.98f, 256.0f), maxZ * 1.02f + 16.0f);
+        pspFacesDrawn += drawn * mdl->indexCount / 3;
+    }
+    return true;
+}
+// (for the game's C code)
+extern "C" int PSPDrawShadows(uint16 modelID, uint16 sceneID, const void *camera, int32 *x, int32 *z, int32 *scale, int32 *count)
+{
+    return RSDK::PSPDrawShadowGroup(modelID, sceneID, (const Matrix *)camera, x, z, scale, count);
+}
+
 // Lights the record's vertices exactly like Draw3DScene does per face vertex and queues the model on the GE.
 // false: the GE can't draw it (ink, memory), the caller re-adds it the software way.
 // View space depth range of a record's bounds.

@@ -641,12 +641,13 @@ void PSPFlush3DRect(int x1, int y1, int x2, int y2);
 #define PSP_FLUSH_3D_RECT(x1, y1, x2, y2)                                                                                                      do {                                                                                                                                           if (psp3DPending)                                                                                                                              PSPFlush3DRect(x1, y1, x2, y2);                                                                                                    } while (0)
 extern unsigned int psp3DFlushes, psp3DTriangles; // since the last perf report
 extern unsigned int pspGeLayerSprites;
+extern unsigned int pspLayoutSerial; // changes with every tile set in a layer
 extern unsigned long long pspGeRotoGenUS, pspGeRotoFlushUS, pspGeClutUS;
 extern unsigned int pspRotoWalkRuns, pspGeClutCount;
 // input recording/replay (PSPInputDevice.cpp)
 enum { PSP_INPUT_RECORD = 1, PSP_INPUT_REPLAY = 2 };
 extern int pspInputMode;
-extern int pspReplayStopAt;
+extern int pspReplayStopAt, pspReplayQuitAt;
 extern int pspGeModels; // 3D models drawn whole by the GE (boot.txt "nogemodels" turns it off)
 void PSPInputRecordingInit(int mode, const char *name);
 void PSPSaveInputRecording();

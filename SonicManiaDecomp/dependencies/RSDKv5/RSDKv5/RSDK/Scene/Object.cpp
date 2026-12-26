@@ -155,6 +155,16 @@ void PSPReportClassProfile(uint32 frames)
             PrintLog(PRINT_NORMAL, "PSP roto pages/frame: rows=%u lines=%u tile copies=%u.%02u", pspRotoPageRows / frames, pspRotoPageLines / frames,
                      pspRotoPageCopies / frames, pspRotoPageCopies * 100 / frames % 100);
         pspRotoPageRows = pspRotoPageLines = pspRotoPageCopies = 0;
+        extern unsigned int pspRotoMipRows, pspRotoMipTiles;
+        extern unsigned long long pspRotoMipUS;
+        if (pspRotoMipRows)
+            PrintLog(PRINT_NORMAL, "PSP roto far pages/frame: rows=%u tiles reduced=%u.%02u, filling %uus", pspRotoMipRows / frames,
+                     pspRotoMipTiles / frames, pspRotoMipTiles * 100 / frames % 100, (uint32)(pspRotoMipUS / frames));
+        extern unsigned int pspRotoPagesUsed;
+        PrintLog(PRINT_NORMAL, "PSP roto pages drawn from/frame: %u.%02u", pspRotoPagesUsed / frames, pspRotoPagesUsed * 100 / frames % 100);
+        pspRotoPagesUsed = 0;
+        pspRotoMipRows = pspRotoMipTiles = 0;
+        pspRotoMipUS   = 0;
     }
     pspRotoIndexRows = 0;
     PrintLog(PRINT_NORMAL, "PSP ge kicks/frame: idle=%u.%02u busy=%u.%02u", pspGeIdleKicks / frames, pspGeIdleKicks * 100 / frames % 100,

@@ -14,6 +14,10 @@
 // in one: where the GE is what holds the frame back, it then got them all late, at the very end - UFO7.)
 static int32 pspShadowCount, pspShadowDrawn;
 extern int pspShadowChunk; // boot.txt shadowchunk=N
+// Each group's places and sizes, drawn at once by the engine (Scene3D.cpp)
+extern int pspShadowGroups; // boot.txt "oldshadows": a model each instead
+extern int PSPDrawShadows(uint16 modelID, uint16 sceneID, const void *camera, int32 *x, int32 *z, int32 *scale, int32 *count);
+static int32 pspShadowX[32], pspShadowZ[32], pspShadowScale[32], pspShadowHeld;
 #endif
 
 ObjectUFO_Shadow *UFO_Shadow;
@@ -63,6 +67,7 @@ void UFO_Shadow_StaticUpdate(void)
     if (pspShadowDrawn && pspShadowDrawn != pspShadowCount)
         LogHelpers_Print("UFO_Shadow: %d of %d shadows drawn", pspShadowDrawn, pspShadowCount);
     pspShadowCount = pspShadowDrawn = 0;
+    pspShadowHeld  = 0;
 #endif
 }
 
@@ -76,6 +81,31 @@ void UFO_Shadow_Draw(void)
 #if defined(__psp__)
     if (pspSkipShadows)
         return;
+#endif
+
+#if defined(__psp__)
+    if (pspShadowGroups && !pspShadowBatchOff) {
+        if (self->zdepth < 0x4000)
+            return;
+        pspShadowX[pspShadowHeld]       = self->position.x;
+        pspShadowZ[pspShadowHeld]       = self->position.y;
+        pspShadowScale[pspShadowHeld++] = self->shadowScale;
+        ++pspShadowDrawn;
+        if (pspShadowDrawn < pspShadowCount && pspShadowHeld < 32)
+            return;
+        PSPDrawShadows(UFO_Shadow->modelIndex, UFO_Shadow->sceneID, &UFO_Camera->matWorld, pspShadowX, pspShadowZ, pspShadowScale, &pspShadowHeld);
+        // those it left (too near the camera for the GE, or all of them)
+        for (int32 i = 0; i < pspShadowHeld; ++i) {
+            RSDK.MatrixScaleXYZ(&self->matrix, pspShadowScale[i], 0x100, pspShadowScale[i]);
+            RSDK.MatrixTranslateXYZ(&self->matrix, pspShadowX[i], 0, pspShadowZ[i], 0);
+            RSDK.MatrixMultiply(&self->matrix, &self->matrix, &UFO_Camera->matWorld);
+            RSDK.Prepare3DScene(UFO_Shadow->sceneID);
+            RSDK.AddModelTo3DScene(UFO_Shadow->modelIndex, UFO_Shadow->sceneID, S3D_SOLIDCOLOR_SCREEN, &self->matrix, 0, 0);
+            RSDK.Draw3DScene(UFO_Shadow->sceneID);
+        }
+        pspShadowHeld = 0;
+        return;
+    }
 #endif
 
     if (self->zdepth >= 0x4000) {

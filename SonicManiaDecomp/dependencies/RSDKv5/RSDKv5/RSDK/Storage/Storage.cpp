@@ -386,6 +386,7 @@ void RSDK::DefragmentAndGarbageCollectStorage(StorageDataSets set)
 {
 #if RETRO_PLATFORM == RETRO_PSP
     PSPLoadTimer loadTimer(PSPLOAD_DEFRAG);
+    PSPWaitDisplayList(); // (the GE may still be drawing the last frame, from sheets and models about to move)
 #endif
     uint32 processedStorage = 0;
     uint32 unusedStorage    = 0;

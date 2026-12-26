@@ -13,6 +13,7 @@ extern int pspAutoTest;
 #define PSP_REC_MAX_FRAMES (60 * 60 * 10) // ten minutes
 
 int pspInputMode = 0; // PSP_INPUT_RECORD / PSP_INPUT_REPLAY
+int pspReplayQuitAt = 0; // boot.txt "quitat=N": leave the game, as from the HOME menu, at the replay's frame N
 int pspReplayStopAt = 0; // boot.txt "stopat=N": hold the replay's frame N on screen (for screenshots of an exact moment)
 static char pspRecPath[0x40];
 static uint32 *pspRec;
@@ -68,6 +69,8 @@ void RSDK::SKU::InputDevicePSP::UpdateInput()
     sceCtrlPeekBufferPositive(&pad, 1);
 
     if (pspInputMode == PSP_INPUT_REPLAY) {
+        if (pspReplayQuitAt && pspRecFrame == (uint32)pspReplayQuitAt)
+            RenderDevice::isRunning = false;
         if (pspReplayStopAt && pspRecFrame == (uint32)pspReplayStopAt) {
             // the frame before this one is on screen (or about to be): keep it there, without starving PSPLink
             PrintLog(PRINT_NORMAL, "PSP replay: holding at frame %u", pspRecFrame);

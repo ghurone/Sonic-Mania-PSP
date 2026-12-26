@@ -259,6 +259,9 @@ inline void SetTile(uint16 layerID, int32 tileX, int32 tileY, uint16 tile)
         TileLayer *layer = &tileLayers[layerID];
         if (tileX >= 0 && tileX < layer->xsize && tileY >= 0 && tileY < layer->ysize)
             layer->layout[tileX + (tileY << layer->widthShift)] = tile;
+#if RETRO_PLATFORM == RETRO_PSP
+            ++pspLayoutSerial;
+#endif
     }
 }
 

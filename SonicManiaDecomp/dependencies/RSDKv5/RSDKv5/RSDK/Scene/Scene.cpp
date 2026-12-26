@@ -1458,6 +1458,9 @@ void RSDK::CopyTileLayer(uint16 dstLayerID, int32 dstStartX, int32 dstStartY, ui
                     for (int32 x = 0; x < countX; ++x) {
                         uint16 tile = srcLayer->layout[(x + srcStartX) + ((y + srcStartY) << srcLayer->widthShift)];
                         dstLayer->layout[(x + dstStartX) + ((y + dstStartY) << dstLayer->widthShift)] = tile;
+#if RETRO_PLATFORM == RETRO_PSP
+                        ++pspLayoutSerial;
+#endif
                     }
                 }
             }

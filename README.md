@@ -128,8 +128,8 @@ tested on a real PSP-1000.** The default build (`PSP_MEM_SAVING=0`) is unchanged
 ## Status
 
 - Mania Mode, Encore Mode and Time Attack work, and the regular stages run at 60 fps.
-- The special stages (UFO) run at 60 fps most of the time. UFO6 drops to ~40-50 fps where the horizon sits high on
-  the screen, and the pinball bonus stage runs at ~55 fps.
+- The special stages (UFO) and the pinball bonus stage run at 60 fps, with short drops: UFO6 to ~58 fps where the
+  horizon sits high on the screen, UFO4 to ~54 fps (measured on a PSP-3000).
 - Rarely, the PSP freezes as the intro video starts (the Media Engine stops responding). If it happens, restart the
   game.
 - On PPSSPP the game runs with the hardware renderer at 60 fps, special stages included. It is made for, and

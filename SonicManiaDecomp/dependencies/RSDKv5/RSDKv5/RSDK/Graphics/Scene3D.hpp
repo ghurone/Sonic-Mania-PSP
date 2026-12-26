@@ -167,7 +167,8 @@ inline void MatrixCopy(Matrix *matDst, Matrix *matSrc) { memcpy(matDst, matSrc, 
 uint16 LoadMesh(const char *filepath, uint8 scope);
 uint16 Create3DScene(const char *name, uint16 faceCnt, uint8 scope);
 #if RETRO_PLATFORM == RETRO_PSP
-void PSPDropModelRecords(uint16 sceneID); // models added to the scene for the GE (Scene3D.cpp)
+void PSPDropModelRecords(uint16 sceneID);
+bool32 PSPDrawShadowGroup(uint16 modelID, uint16 sceneID, const Matrix *camera, int32 *x, int32 *z, int32 *scale, int32 *count); // models added to the scene for the GE (Scene3D.cpp)
 #endif
 
 inline void Prepare3DScene(uint16 sceneID)

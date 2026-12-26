@@ -96,6 +96,7 @@ extern "C" int pspStartX = 0, pspStartY = 0; // boot.txt startxy=X,Y: start at t
 extern "C" int pspDebugMode = 0; // boot.txt "debugmode": the game's debug mode, square to fly around (testing, Player.c)
 extern "C" int pspUfoInfiniteTime = 0; // boot.txt "ufotime": the special stages' rings stop draining (testing)
 extern "C" int pspShadowChunk = 1; // boot.txt shadowchunk=N: UFO shadows N to a 3D scene (UFO_Shadow.c; 1: each its own, as the original)
+extern "C" int pspShadowGroups = 1; // boot.txt "oldshadows": special stage shadows as models, one by one
 extern "C" int pspShadowBatchOff = 0; // boot.txt "noshadowbatch": one 3D scene per shadow, as the original (to compare)
 extern "C" int pspSmogTest = 0; // boot.txt "smogtest": OOZ's smog always on (Smog.c), to measure it
 
@@ -305,6 +306,8 @@ int main(int argc, char *argv[])
             extern int pspGeFaces;
             pspGeFaces = 0;
         }
+        if (strstr(bootArgs, "quitat="))
+            pspReplayQuitAt = atoi(strstr(bootArgs, "quitat=") + 7);
         if (strstr(bootArgs, "stopat="))
             pspReplayStopAt = atoi(strstr(bootArgs, "stopat=") + 7);
         if (strstr(bootArgs, "prof"))
@@ -316,6 +319,16 @@ int main(int argc, char *argv[])
         if (strstr(bootArgs, "pagemin=")) {
             extern int pspRotoPageMin;
             pspRotoPageMin = atoi(strstr(bootArgs, "pagemin=") + 8);
+        }
+        if (strstr(bootArgs, "oldshadows"))
+            pspShadowGroups = 0;
+        if (strstr(bootArgs, "nomips")) {
+            extern int pspRotoMips;
+            pspRotoMips = 0;
+        }
+        if (strstr(bootArgs, "mipstep=")) {
+            extern int pspRotoMipStep;
+            pspRotoMipStep = MAX(50, atoi(strstr(bootArgs, "mipstep=") + 8)) * 0x10000 / 100;
         }
         if (strstr(bootArgs, "pages=")) {
             extern int pspRotoPageMax;
@@ -334,10 +347,6 @@ int main(int argc, char *argv[])
         if (strstr(bootArgs, "pagesnodraw")) {
             extern int pspRotoPagesNoDraw;
             pspRotoPagesNoDraw = 1;
-        }
-        if (strstr(bootArgs, "pagesalways")) {
-            extern int pspRotoPageAB;
-            pspRotoPageAB = 0;
         }
         if (strstr(bootArgs, "noflatrows")) {
             extern int pspRotoFlatRows;
